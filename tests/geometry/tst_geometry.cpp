@@ -15,6 +15,31 @@ using namespace mvx;
 class TstGeometry : public QObject {
     Q_OBJECT
 private slots:
+    void primitivesAreWoundCounterClockwiseFromOutside()
+    {
+        // Back-face culling relies on it: the geometric normal of every triangle must
+        // agree with the vertex normals (skipping degenerate pole triangles).
+        const TriangleMesh meshes[] = {primitives::makeBox({2, 4, 6}), primitives::makeSphere(5),
+                                       primitives::makeCylinder(3, 8)};
+        for (const TriangleMesh& m : meshes) {
+            QVERIFY(m.validate().ok());
+            int checked = 0;
+            for (std::size_t i = 0; i + 2 < m.indices.size(); i += 3) {
+                const Vec3f &a = m.positions[m.indices[i]], &b = m.positions[m.indices[i + 1]],
+                            &c = m.positions[m.indices[i + 2]];
+                const Vec3 e1{double(b.x - a.x), double(b.y - a.y), double(b.z - a.z)};
+                const Vec3 e2{double(c.x - a.x), double(c.y - a.y), double(c.z - a.z)};
+                const Vec3 n = cross(e1, e2);
+                if (length(n) < 1e-9)
+                    continue; // degenerate
+                const Vec3f& vn = m.normals[m.indices[i]];
+                QVERIFY(dot(normalized(n), Vec3{vn.x, vn.y, vn.z}) > 0.0);
+                ++checked;
+            }
+            QVERIFY(checked > 8);
+        }
+    }
+
     void boxIsValidAndBoundsMatch()
     {
         const TriangleMesh box = primitives::makeBox({2, 4, 6});

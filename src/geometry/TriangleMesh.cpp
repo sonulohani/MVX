@@ -111,7 +111,7 @@ TriangleMesh makeSphere(double radius, int segments, int rings)
         for (int s = 0; s < segments; ++s) {
             const auto a = static_cast<std::uint32_t>(r) * stride + static_cast<std::uint32_t>(s);
             const auto b = a + stride;
-            for (auto i : {a, a + 1, b, a + 1, b + 1, b})
+            for (auto i : {a, b, a + 1, a + 1, b, b + 1})
                 m.indices.push_back(i);
         }
     // Drop degenerate triangles at the poles' collapsed edges is unnecessary for rendering.
