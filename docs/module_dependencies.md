@@ -3,7 +3,7 @@
 The specification lists eleven modules. Several are not independently useful
 yet, so the first iteration keeps the *logical* separation (directories,
 namespaces, CMake targets) but only builds the modules the vertical slice needs.
-`Imaging`, `Volume`, `Picking`, `Medical` and `QtQuick` are added in later
+`QtQuick` is built optionally (`MVX_BUILD_QTQUICK`). `Imaging`, `Volume`, `Picking` and `Medical` are added in later
 phases ([roadmap](implementation_roadmap.md)); no empty placeholder libraries
 are created.
 
@@ -19,7 +19,7 @@ flowchart BT
     Volume["MVX::Volume (planned)"]
     Picking["MVX::Picking (planned)"]
     Medical["MVX::Medical (planned)"]
-    QtQuick["MVX::QtQuick (planned, optional)"]
+    QtQuick["MVX::QtQuick (optional)"]
 
     Geometry --> Core
     Scene --> Core

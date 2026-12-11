@@ -9,7 +9,7 @@ work lands.
 | 1 | CMake foundation, Core, graphics context (Vulkan QRhi), shaders, buffers/textures, offscreen target, frame, triangle, readback, tests | done |
 | 2 | Scene: EnTT, entities, components, hierarchy, transforms, mesh/camera/visibility, snapshot/extraction, tests | done |
 | 3 | Rendering foundation: render scene, renderer registry, queues, render graph, mesh renderer + material, custom component extraction, custom renderer/pass examples validated from a consumer | done |
-| 4 | Qt Quick: `QQuickRhiItem` `SceneWindow`, cameras, `OrbitCameraController`, `MeshView`, borrowed context, host-managed frames | planned |
+| 4 | Qt Quick: `QQuickRhiItem` `SceneWindow`, cameras, `OrbitCameraController`, `MeshView`, borrowed context, host-managed frames | done (optional `MVX_BUILD_QTQUICK`) |
 | 5 | Advanced mesh rendering: lighting variants, wireframe, MSAA resolve, layers, clipping, GPU picking, weighted-blended OIT | planned |
 | 6 | Medical: `Imaging`, `Volume` (3D textures, ray marching, transfer functions, window/level), MPR, GPU slicing, landmarks, measurements, LPS/RAS utilities | planned |
 | 7 | Depth peeling, A-buffer (capability gated), GPU CSG, large volumes, synchronized medical views, planning overlays | planned |
@@ -29,7 +29,7 @@ work lands.
   renderbuffer contents between passes.
 * Install/export is supported (`MVX_INSTALL=ON`) but requires an installed EnTT;
   a FetchContent copy cannot be exported.
-* Native Vulkan interop, Qt Quick, `Imaging`, `Volume`, `Picking`, `Medical`
+* Native Vulkan interop, `Imaging`, `Volume`, `Picking`, `Medical`
   modules are designed but not built.
 * Resource budgets are tracked as estimates only.
 * Static libraries: Qt resources (shaders) are embedded in `MVX::Rendering`;
