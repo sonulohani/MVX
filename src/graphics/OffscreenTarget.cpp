@@ -22,12 +22,14 @@ OffscreenTarget::create(GraphicsContext& ctx, QSize size, QRhiTexture::Format fo
                                        QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
     if (!t->m_color->create())
         return makeError(ErrorCode::ResourceCreationFailed, "offscreen colour texture creation failed");
-    t->m_depth = adopt(rhi->newRenderBuffer(QRhiRenderBuffer::DepthStencil, size, 1));
+    t->m_depth = adopt(rhi->newTexture(QRhiTexture::D24S8, size, 1, QRhiTexture::RenderTarget));
     if (!t->m_depth->create())
         return makeError(ErrorCode::ResourceCreationFailed, "offscreen depth buffer creation failed");
 
     QRhiTextureRenderTargetDescription desc{QRhiColorAttachment(t->m_color.get())};
-    desc.setDepthStencilBuffer(t->m_depth.get());
+    // A depth *texture* (not a renderbuffer): QRhi never stores renderbuffer contents,
+    // and multi-pass graphs need depth to survive between passes.
+    desc.setDepthTexture(t->m_depth.get());
 
     t->m_clearRt = adopt(rhi->newTextureRenderTarget(desc));
     t->m_rpDesc = adopt(t->m_clearRt->newCompatibleRenderPassDescriptor());
@@ -53,10 +55,11 @@ OffscreenTarget::~OffscreenTarget()
         m_context->trackAllocation(-m_bytes);
 }
 
-void OffscreenTarget::enqueueReadback(QRhiResourceUpdateBatch* batch, std::function<void(QImage)> done)
+void enqueueTextureReadback(QRhiResourceUpdateBatch* batch, QRhiTexture* texture,
+                            std::function<void(QImage)> done)
 {
     auto* result = new QRhiReadbackResult; // freed in the completion callback
-    const bool bgra = m_color->format() == QRhiTexture::BGRA8;
+    const bool bgra = texture->format() == QRhiTexture::BGRA8;
     result->completed = [result, done = std::move(done), bgra] {
         const QImage::Format fmt = bgra ? QImage::Format_ARGB32 : QImage::Format_RGBA8888;
         QImage img(reinterpret_cast<const uchar*>(result->data.constData()), result->pixelSize.width(),
@@ -65,7 +68,12 @@ void OffscreenTarget::enqueueReadback(QRhiResourceUpdateBatch* batch, std::funct
         delete result;
         done(std::move(copy));
     };
-    batch->readBackTexture(QRhiReadbackDescription(m_color.get()), result);
+    batch->readBackTexture(QRhiReadbackDescription(texture), result);
+}
+
+void OffscreenTarget::enqueueReadback(QRhiResourceUpdateBatch* batch, std::function<void(QImage)> done)
+{
+    enqueueTextureReadback(batch, m_color.get(), std::move(done));
 }
 
 } // namespace mvx

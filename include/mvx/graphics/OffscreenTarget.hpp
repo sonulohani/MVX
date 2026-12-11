@@ -13,6 +13,12 @@ namespace mvx {
 
 class GraphicsContext;
 
+/// Queues an asynchronous readback of a colour texture (RGBA8/BGRA8) into
+/// `batch`. `done` is invoked when the frame that executes the batch completes
+/// (for offscreen frames: inside endOffscreenFrame), on the calling thread.
+MVX_GRAPHICS_EXPORT void enqueueTextureReadback(QRhiResourceUpdateBatch* batch, QRhiTexture* texture,
+                                                std::function<void(QImage)> done);
+
 /// Colour + depth/stencil offscreen render target with two compatible render
 /// targets: one that clears at pass begin and one that preserves contents.
 /// Owned resources; the colour texture can be sampled and read back.
@@ -28,7 +34,7 @@ public:
 
     [[nodiscard]] QSize size() const noexcept { return m_size; }
     [[nodiscard]] QRhiTexture* colorTexture() const noexcept { return m_color.get(); }
-    [[nodiscard]] QRhiRenderBuffer* depthStencil() const noexcept { return m_depth.get(); }
+    [[nodiscard]] QRhiTexture* depthStencil() const noexcept { return m_depth.get(); }
     /// Render target whose passes clear (use for the first pass).
     [[nodiscard]] QRhiTextureRenderTarget* clearTarget() const noexcept { return m_clearRt.get(); }
     /// Render target whose passes preserve colour and depth (later passes).
@@ -46,7 +52,7 @@ private:
     GraphicsContext* m_context = nullptr;
     QSize m_size;
     RhiPtr<QRhiTexture> m_color;
-    RhiPtr<QRhiRenderBuffer> m_depth;
+    RhiPtr<QRhiTexture> m_depth;
     RhiPtr<QRhiRenderPassDescriptor> m_rpDesc;
     RhiPtr<QRhiRenderPassDescriptor> m_loadRpDesc;
     RhiPtr<QRhiTextureRenderTarget> m_clearRt;
