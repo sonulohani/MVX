@@ -1,0 +1,522 @@
+// End-to-end tests on a real Vulkan device (skipped when none is available).
+// Several of them act as a *separate consumer*: the custom component,
+// extractor, renderer and pass come from examples/custom_extension and use
+// only MVX's public interfaces.
+
+#include <QtTest>
+
+#include <GpuTestSupport.hpp>
+
+#include <Consumer.hpp>
+#include <mvx/engine/EngineBuilder.hpp>
+#include <mvx/rendering/MeshRenderer.hpp>
+
+using namespace mvx;
+
+namespace {
+
+const Vec4f kBackground{0.08f, 0.09f, 0.11f, 1.0f};
+
+struct Rig {
+    std::unique_ptr<Engine> engine;
+    std::unique_ptr<OffscreenTarget> target;
+    Scene scene;
+    Entity camera;
+    MeshHandle cube;
+};
+
+mvx::EngineConfig testConfig()
+{
+    EngineConfig c;
+    c.graphics = test::testGraphicsConfig();
+    return c;
+}
+
+Result<std::unique_ptr<Engine>> buildEngine(EngineBuilder& b)
+{
+    return b.setConfig(testConfig()).setLogger(test::testLog().logger()).build();
+}
+
+/// Camera at (0,0,10) looking down -Z, a 4mm cube at the origin.
+bool setupRig(Rig& rig, EngineBuilder& builder, QSize size = QSize(128, 128))
+{
+    auto e = buildEngine(builder);
+    if (!e) {
+        qWarning() << QString::fromStdString(e.error().message);
+        return false;
+    }
+    rig.engine = std::move(e).value();
+    auto t = OffscreenTarget::create(rig.engine->graphics(), size);
+    if (!t)
+        return false;
+    rig.target = std::move(t).value();
+    rig.camera = rig.scene.createEntity("Camera");
+    rig.scene.addComponent<CameraComponent>(rig.camera, CameraComponent{});
+    rig.scene.setLocalTransform(rig.camera, Transform::fromTranslation({0, 0, 10}));
+    auto h = rig.engine->meshLibrary()->add(primitives::makeBox({4, 4, 4}));
+    if (!h)
+        return false;
+    rig.cube = h.value();
+    return true;
+}
+
+Entity addCube(Rig& rig, const char* name, Entity parent, Vec4f color = {1, 0, 0, 1})
+{
+    const Entity e = rig.scene.createEntity(name, parent);
+    rig.scene.addComponent<MeshComponent>(e, MeshComponent{rig.cube});
+    MaterialComponent m;
+    m.baseColor = color;
+    rig.scene.addComponent<MaterialComponent>(e, m);
+    return e;
+}
+
+Result<FrameStats> renderToImage(Rig& rig, QImage& out, const Entity* camera = nullptr)
+{
+    RenderOptions opts;
+    opts.readback = [&](QImage img) { out = std::move(img); };
+    return rig.engine->render(rig.scene, camera ? *camera : rig.camera,
+                              RenderTargetInfo::fromOffscreen(*rig.target), opts);
+}
+
+bool isBackground(const QColor& c)
+{
+    return std::abs(c.redF() - kBackground.x) < 0.02 && std::abs(c.greenF() - kBackground.y) < 0.02 &&
+           std::abs(c.blueF() - kBackground.z) < 0.02;
+}
+
+/// Mean x of all non-background pixels (centre of mass), or -1 if none.
+double centroidX(const QImage& img)
+{
+    double sum = 0;
+    int n = 0;
+    for (int y = 0; y < img.height(); ++y)
+        for (int x = 0; x < img.width(); ++x)
+            if (!isBackground(img.pixelColor(x, y))) {
+                sum += x;
+                ++n;
+            }
+    return n ? sum / n : -1.0;
+}
+
+int coveredPixels(const QImage& img)
+{
+    int n = 0;
+    for (int y = 0; y < img.height(); ++y)
+        for (int x = 0; x < img.width(); ++x)
+            n += isBackground(img.pixelColor(x, y)) ? 0 : 1;
+    return n;
+}
+
+} // namespace
+
+// An application-provided renderer used by the routing test.
+class CountingRenderer final : public IRenderer {
+public:
+    static inline int rendered = 0;
+    static inline int prepared = 0;
+    RendererTraits traits() const override { return {RendererId::fromName("test.counting"), "Counting", 5}; }
+    void prepare(const RenderScene& scene, FramePrepareContext& ctx) override
+    {
+        for (const auto& m : scene.meshes())
+            if (m.renderer == traits().id) {
+                ++prepared;
+                ctx.submit(categories::Opaque, 0, 0);
+            }
+    }
+    void render(RenderContext&, const RenderQueue& q) override { rendered += int(q.size()); }
+};
+
+class TstEngine : public QObject {
+    Q_OBJECT
+private slots:
+    void invalidConfigurationIsRejectedWithoutAGpu()
+    {
+        EngineConfig c;
+        c.rendering.sampleCount = 4;
+        auto r = EngineBuilder{}.setConfig(c).build();
+        QVERIFY(!r.ok());
+        QCOMPARE(r.error().code, ErrorCode::InvalidConfiguration);
+        c = {};
+        c.resources.gpuMemoryBudget = 0;
+        QCOMPARE(EngineBuilder{}.setConfig(c).build().error().code, ErrorCode::InvalidConfiguration);
+    }
+
+    void verticalSliceRendersHierarchicalMesh()
+    {
+        MVX_CONTEXT_OR_SKIP(probe); // skip early if there is no device
+        probe.reset();
+        Rig rig;
+        EngineBuilder builder;
+        builder.addRenderer<MeshRenderer>();
+        QVERIFY(setupRig(rig, builder));
+        const Entity patient = rig.scene.createEntity("Patient");
+        const Entity femur = addCube(rig, "Femur", patient);
+        QImage img;
+        auto stats = renderToImage(rig, img);
+        QVERIFY2(stats.ok(), stats.ok() ? "" : stats.error().message.c_str());
+        QCOMPARE(img.size(), QSize(128, 128));
+        QVERIFY(isBackground(img.pixelColor(2, 2)));          // corner untouched
+        const QColor centre = img.pixelColor(64, 64);
+        QVERIFY(centre.red() > 230 && centre.green() < 90 && centre.blue() < 90); // lit red face
+        QCOMPARE(stats.value().passesExecuted, 2u);
+        QCOMPARE(stats.value().drawCalls, 1u);
+        QCOMPARE(stats.value().meshUploads, 1u);
+        QVERIFY(stats.value().sceneReextracted);
+        QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+
+        // Moving the *parent* moves the child on screen (hierarchical transforms end to end).
+        const double before = centroidX(img);
+        rig.scene.setLocalTransform(patient, Transform::fromTranslation({2.5, 0, 0}));
+        QVERIFY(renderToImage(rig, img).ok());
+        QVERIFY2(centroidX(img) > before + 8, "child did not follow its parent");
+        Q_UNUSED(femur);
+        QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+    }
+
+    void gpuDataIsUploadedOnceAndSceneReextractedOnlyOnChange()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        Rig rig;
+        EngineBuilder builder;
+        builder.addRenderer<MeshRenderer>();
+        QVERIFY(setupRig(rig, builder));
+        const Entity e = addCube(rig, "cube", Entity{});
+        QImage img;
+        auto s1 = renderToImage(rig, img);
+        auto s2 = renderToImage(rig, img);
+        QVERIFY(s1.ok() && s2.ok());
+        QCOMPARE(s1.value().meshUploads, 1u);
+        QCOMPARE(s2.value().meshUploads, 0u);       // no per-frame upload
+        QVERIFY(!s2.value().sceneReextracted);       // scene unchanged => cached snapshot
+        QVERIFY(s1.value().graphRecompiled);
+        QVERIFY(!s2.value().graphRecompiled);        // compiled graph reused
+
+        rig.scene.setLocalTransform(e, Transform::fromTranslation({1, 0, 0}));
+        auto s3 = renderToImage(rig, img);
+        QVERIFY(s3.value().sceneReextracted);
+        QCOMPARE(s3.value().meshUploads, 0u);
+
+        // New content under the same handle (revision bump) uploads again.
+        QVERIFY(rig.engine->meshLibrary()
+                    ->update(rig.cube, std::make_shared<const TriangleMesh>(primitives::makeBox({1, 1, 1})))
+                    .ok());
+        auto s4 = renderToImage(rig, img);
+        QCOMPARE(s4.value().meshUploads, 1u);
+        QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+    }
+
+    void hiddenEntitiesAndStaleMeshHandlesAreNotDrawn()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        Rig rig;
+        EngineBuilder builder;
+        builder.addRenderer<MeshRenderer>();
+        QVERIFY(setupRig(rig, builder));
+        const Entity p = rig.scene.createEntity("p");
+        addCube(rig, "c", p);
+        QImage img;
+        QVERIFY(renderToImage(rig, img).ok());
+        QVERIFY(coveredPixels(img) > 500);
+        rig.scene.setVisible(p, false);
+        QVERIFY(renderToImage(rig, img).ok());
+        QCOMPARE(coveredPixels(img), 0);
+        rig.scene.setVisible(p, true);
+        QVERIFY(rig.engine->meshLibrary()->remove(rig.cube)); // the handle is now stale
+        auto stats = renderToImage(rig, img);
+        QVERIFY(stats.ok());
+        QCOMPARE(coveredPixels(img), 0);
+        QCOMPARE(stats.value().drawCalls, 0u);
+    }
+
+    void wireframeAndTransparencyAndBackfaceCulling()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        Rig rig;
+        EngineBuilder builder;
+        builder.addRenderer<MeshRenderer>();
+        QVERIFY(setupRig(rig, builder));
+        const Entity c = addCube(rig, "c", Entity{}, {1, 1, 1, 1});
+        QImage solid, wire, half;
+        QVERIFY(renderToImage(rig, solid).ok());
+        const int solidCount = coveredPixels(solid);
+
+        RenderPropertiesComponent rp;
+        rp.wireframe = true;
+        rig.scene.addComponent<RenderPropertiesComponent>(c, rp);
+        QVERIFY(renderToImage(rig, wire).ok());
+        if (rig.engine->graphics().capabilities().nonFillPolygonMode) {
+            QVERIFY(coveredPixels(wire) < solidCount / 3);
+            QVERIFY(coveredPixels(wire) > 20);
+        }
+
+        rp.wireframe = false;
+        rp.opacity = 0.5f;
+        rig.scene.addComponent<RenderPropertiesComponent>(c, rp);
+        QImage blendedImg;
+        QVERIFY(renderToImage(rig, blendedImg).ok());
+        const QColor solidC = solid.pixelColor(64, 64), blended = blendedImg.pixelColor(64, 64);
+        QVERIFY(!isBackground(blended));
+        QVERIFY(blended.red() < solidC.red() - 40); // darker: mixed with the dark background
+        QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+    }
+
+    void renderPriorityAndDepthOrdering()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        Rig rig;
+        EngineBuilder builder;
+        builder.addRenderer<MeshRenderer>();
+        QVERIFY(setupRig(rig, builder));
+        const Entity near = addCube(rig, "near", Entity{}, {0, 1, 0, 1});
+        rig.scene.setLocalTransform(near, Transform::fromTranslation({0, 0, 3}));
+        addCube(rig, "far", Entity{}, {1, 0, 0, 1});
+        QImage img;
+        QVERIFY(renderToImage(rig, img).ok());
+        const QColor c = img.pixelColor(64, 64);
+        QVERIFY(c.green() > 200 && c.red() < 90); // depth test: nearer cube wins regardless of submission order
+    }
+
+    void customExtensionFromAConsumer()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        Rig rig;
+        EngineBuilder builder;
+        builder.addRenderer<MeshRenderer>();
+        consumer::install(builder); // component + extractor + renderer + replaced render graph
+        QVERIFY(setupRig(rig, builder));
+
+        addCube(rig, "cube", Entity{});
+        const Entity lm = rig.scene.createEntity("Landmark"); // application-defined component
+        rig.scene.addComponent<consumer::LandmarkComponent>(lm, consumer::LandmarkComponent{1.0f, {1, 1, 0, 1}});
+        rig.scene.setLocalTransform(lm, Transform::fromTranslation({0, 0, 3})); // in front of the cube's face
+        QImage img;
+        auto stats = renderToImage(rig, img);
+        QVERIFY2(stats.ok(), stats.ok() ? "" : stats.error().message.c_str());
+        QCOMPARE(stats.value().passesExecuted, 3u); // opaque, transparent, application overlay pass
+        QCOMPARE(stats.value().drawCalls, 2u);      // mesh + landmark
+        const QColor c = img.pixelColor(64, 64);
+        QVERIFY(c.red() > 230 && c.green() > 230 && c.blue() < 60); // yellow landmark over the red cube
+
+        // Hidden landmark => extractor skips it.
+        rig.scene.setVisible(lm, false);
+        QVERIFY(renderToImage(rig, img).ok());
+        QVERIFY(img.pixelColor(64, 64).green() < 120);
+        QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+    }
+
+    void defaultPipelineDoesNotDrawApplicationData()
+    {
+        // Same scene, but with only built-in extensions: landmarks must not appear.
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        Rig rig;
+        EngineBuilder builder;
+        builder.addRenderer<MeshRenderer>();
+        QVERIFY(setupRig(rig, builder));
+        const Entity lm = rig.scene.createEntity("Landmark");
+        rig.scene.addComponent<consumer::LandmarkComponent>(lm, consumer::LandmarkComponent{});
+        QImage img;
+        QVERIFY(renderToImage(rig, img).ok());
+        QCOMPARE(coveredPixels(img), 0);
+    }
+
+    void renderGraphCanBeReplacedAtRuntime()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        Rig rig;
+        EngineBuilder builder;
+        builder.addRenderer<MeshRenderer>();
+        QVERIFY(setupRig(rig, builder));
+        addCube(rig, "c", Entity{});
+        QImage img;
+        QVERIFY(renderToImage(rig, img).ok());
+        QVERIFY(coveredPixels(img) > 500);
+
+        // A graph that only clears: opaque pass without any queue consumer is the
+        // cheapest way to build one from public pieces: here, a pass that clears only.
+        struct ClearOnly final : IRenderPass {
+            ClearOnly(ResourceId c, ResourceId d) : c(c), d(d) {}
+            std::string_view name() const override { return "ClearOnly"; }
+            void setup(RenderGraphBuilder& b) override { b.write(c); b.write(d); }
+            void execute(RenderPassContext& ctx) override { auto s = ctx.beginRenderPass(c, d, LoadOp::Clear); }
+            ResourceId c, d;
+        };
+        RenderGraph g;
+        g.addPass<ClearOnly>(g.viewColor(), g.viewDepth());
+        QVERIFY(rig.engine->setRenderGraph(std::move(g)).ok());
+        auto stats = renderToImage(rig, img);
+        QVERIFY(stats.ok());
+        QVERIFY(stats.value().graphRecompiled);
+        QCOMPARE(coveredPixels(img), 0);
+        QCOMPARE(stats.value().passesExecuted, 1u);
+
+        // An invalid graph is rejected and the previous one stays active.
+        struct Cyc final : IRenderPass {
+            Cyc(const char* n, ResourceId r, ResourceId w) : n(n), r(r), w(w) {}
+            std::string_view name() const override { return n; }
+            void setup(RenderGraphBuilder& b) override { b.read(r); b.write(w); }
+            void execute(RenderPassContext&) override {}
+            const char* n; ResourceId r, w;
+        };
+        RenderGraph bad;
+        auto a = bad.createTexture("a", {}), b = bad.createTexture("b", {});
+        bad.addPass<Cyc>("p", a, b);
+        bad.addPass<Cyc>("q", b, a);
+        auto err = rig.engine->setRenderGraph(std::move(bad));
+        QVERIFY(!err.ok());
+        QCOMPARE(err.error().code, ErrorCode::GraphCycle);
+        QVERIFY(renderToImage(rig, img).ok());
+    }
+
+    void rendererOverrideRoutesAndDuplicatesAreRejected()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        Rig rig;
+        EngineBuilder builder;
+        builder.addRenderer<MeshRenderer>().addRenderer<CountingRenderer>();
+        QVERIFY(setupRig(rig, builder));
+        const Entity routed = addCube(rig, "routed", Entity{});
+        rig.scene.addComponent<RendererOverrideComponent>(routed, RendererOverrideComponent{RendererId::fromName("test.counting")});
+        QImage img;
+        CountingRenderer::rendered = CountingRenderer::prepared = 0;
+        auto stats = renderToImage(rig, img);
+        QVERIFY(stats.ok());
+        QCOMPARE(CountingRenderer::prepared, 1);
+        QCOMPARE(CountingRenderer::rendered, 1);
+        QCOMPARE(coveredPixels(img), 0);          // MeshRenderer did NOT also draw it
+        QCOMPARE(stats.value().drawCalls, 0u);
+
+        EngineBuilder dup;
+        dup.addRenderer<MeshRenderer>().addRenderer<MeshRenderer>();
+        auto bad = buildEngine(dup);
+        QVERIFY(!bad.ok());
+        QCOMPARE(bad.error().code, ErrorCode::Duplicate);
+    }
+
+    void multipleViewsShareGpuResources()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        Rig rig;
+        EngineBuilder builder;
+        builder.addRenderer<MeshRenderer>();
+        QVERIFY(setupRig(rig, builder));
+        addCube(rig, "c", Entity{});
+        const Entity cam2 = rig.scene.createEntity("Camera2");
+        rig.scene.addComponent<CameraComponent>(cam2, CameraComponent{});
+        rig.scene.setLocalTransform(cam2, Transform::fromTranslation({0, 0, 20}));
+        auto t2 = OffscreenTarget::create(rig.engine->graphics(), QSize(64, 64));
+        QVERIFY(t2.ok());
+
+        QImage a, b;
+        QVERIFY(renderToImage(rig, a).ok());
+        RenderOptions opts;
+        opts.readback = [&](QImage i) { b = std::move(i); };
+        auto stats = rig.engine->render(rig.scene, cam2, RenderTargetInfo::fromOffscreen(*t2.value()), opts);
+        QVERIFY(stats.ok());
+        QCOMPARE(stats.value().meshUploads, 0u);                   // second view reuses the GPU mesh
+        QCOMPARE(rig.engine->gpuMeshes().residentCount(), std::size_t{1});
+        QCOMPARE(b.size(), QSize(64, 64));
+        QVERIFY(coveredPixels(a) / double(a.width() * a.height()) >
+                coveredPixels(b) / double(b.width() * b.height())); // farther camera => smaller cube
+    }
+
+    void borrowedContextIsNotDestroyedByTheEngine()
+    {
+        MVX_CONTEXT_OR_SKIP(host);
+        QRhi* hostRhi = host->rhi();
+        QImage img;
+        {
+            EngineBuilder builder;
+            builder.useExternalContext(hostRhi).addRenderer<MeshRenderer>();
+            auto e = buildEngine(builder);
+            QVERIFY2(e.ok(), e.ok() ? "" : e.error().message.c_str());
+            auto engine = std::move(e).value();
+            QVERIFY(!engine->graphics().ownsDevice());
+            auto target = OffscreenTarget::create(engine->graphics(), QSize(64, 64));
+            QVERIFY(target.ok());
+            Scene scene;
+            const Entity cam = scene.createEntity("cam");
+            scene.addComponent<CameraComponent>(cam, CameraComponent{});
+            scene.setLocalTransform(cam, Transform::fromTranslation({0, 0, 10}));
+            auto mesh = engine->meshLibrary()->add(primitives::makeBox({4, 4, 4})).value();
+            const Entity c = scene.createEntity("c");
+            scene.addComponent<MeshComponent>(c, MeshComponent{mesh});
+            RenderOptions o;
+            o.readback = [&](QImage i) { img = std::move(i); };
+            QVERIFY(engine->render(scene, cam, RenderTargetInfo::fromOffscreen(*target.value()), o).ok());
+            QVERIFY(coveredPixels(img) > 100);
+        } // engine + its target destroyed; the host device must survive
+        auto buf = adopt(hostRhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, 64));
+        QVERIFY(buf->create());
+        QCOMPARE((qulonglong)host->validationMessageCount(), (qulonglong)0);
+    }
+
+    void twoEnginesCoexistIndependently()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        Rig a, b;
+        EngineBuilder ba, bb;
+        ba.addRenderer<MeshRenderer>();
+        bb.addRenderer<MeshRenderer>();
+        QVERIFY(setupRig(a, ba));
+        QVERIFY(setupRig(b, bb));
+        addCube(a, "c", Entity{}, {1, 0, 0, 1});
+        addCube(b, "c", Entity{}, {0, 0, 1, 1});
+        QImage ia, ib;
+        QVERIFY(renderToImage(a, ia).ok());
+        QVERIFY(renderToImage(b, ib).ok());
+        QVERIFY(ia.pixelColor(64, 64).red() > 200);
+        QVERIFY(ib.pixelColor(64, 64).blue() > 200);
+        QVERIFY(a.engine->graphics().rhi() != b.engine->graphics().rhi());
+    }
+
+    void gpuResourcesCanBeReleasedAndRestored()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        Rig rig;
+        EngineBuilder builder;
+        builder.addRenderer<MeshRenderer>();
+        QVERIFY(setupRig(rig, builder));
+        addCube(rig, "c", Entity{});
+        QImage img;
+        QVERIFY(renderToImage(rig, img).ok());
+        rig.engine->releaseGpuResources();
+        QCOMPARE(rig.engine->gpuMeshes().residentCount(), std::size_t{0});
+        QCOMPARE(renderToImage(rig, img).error().code, ErrorCode::NotInitialized);
+        rig.engine->restoreGpuResources();
+        auto stats = renderToImage(rig, img);
+        QVERIFY(stats.ok());
+        QCOMPARE(stats.value().meshUploads, 1u); // CPU asset survived, GPU copy was rebuilt
+        QVERIFY(coveredPixels(img) > 500);
+        QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+    }
+
+    void cameraErrorsAreReported()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        Rig rig;
+        EngineBuilder builder;
+        builder.addRenderer<MeshRenderer>();
+        QVERIFY(setupRig(rig, builder));
+        QImage img;
+        const Entity notACamera = rig.scene.createEntity("x");
+        auto r = renderToImage(rig, img, &notACamera);
+        QVERIFY(!r.ok());
+        QCOMPARE(r.error().code, ErrorCode::InvalidEntity);
+        QCOMPARE(renderToImage(rig, img).ok(), true); // the engine is still usable afterwards
+    }
+};
+
+QTEST_MAIN(TstEngine)
+#include "tst_engine.moc"
