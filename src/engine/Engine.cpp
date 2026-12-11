@@ -1,0 +1,145 @@
+#include <mvx/engine/Engine.hpp>
+
+#include <chrono>
+
+#include <mvx/rendering/RenderPassContext.hpp>
+
+namespace mvx {
+
+namespace {
+Mat4 toMat4(const QMatrix4x4& q)
+{
+    Mat4 m;
+    const float* d = q.constData(); // column-major
+    for (int i = 0; i < 16; ++i)
+        m.m[static_cast<std::size_t>(i)] = d[i];
+    return m;
+}
+} // namespace
+
+Engine::~Engine()
+{
+    if (m_graphics) {
+        if (m_meshCache)
+            m_meshCache->releaseAll();
+        if (!m_gpuReleased)
+            m_renderers.releaseAll(*m_graphics);
+    }
+    // members are destroyed in reverse order: the graphics context goes last.
+}
+
+Result<void> Engine::setRenderGraph(RenderGraph graph)
+{
+    auto compiled = graph.compile();
+    if (!compiled)
+        return compiled.error();
+    for (const auto& w : compiled.value().warnings())
+        m_log.warning(w);
+    m_compiled = std::make_shared<CompiledRenderGraph>(std::move(compiled).value());
+    m_graphJustCompiled = true;
+    return {};
+}
+
+std::shared_ptr<const SceneSnapshot> Engine::extract(Scene& scene)
+{
+    scene.updateTransforms();
+    if (m_cachedSnapshot && m_cachedSceneId == scene.id() && m_cachedSceneVersion == scene.version())
+        return m_cachedSnapshot;
+    m_cachedSnapshot = m_extractor.extract(scene);
+    m_cachedSceneId = scene.id();
+    m_cachedSceneVersion = scene.version();
+    return m_cachedSnapshot;
+}
+
+Result<FrameStats> Engine::render(Scene& scene, Entity camera, const RenderTargetInfo& target,
+                                  const RenderOptions& options)
+{
+    const bool cached = m_cachedSnapshot && m_cachedSceneId == scene.id() && m_cachedSceneVersion == scene.version();
+    auto snapshot = extract(scene);
+    auto result = renderSnapshot(std::move(snapshot), camera, target, options);
+    if (result)
+        result.value().sceneReextracted = !cached;
+    return result;
+}
+
+Result<FrameStats> Engine::renderSnapshot(std::shared_ptr<const SceneSnapshot> snapshot, Entity camera,
+                                          const RenderTargetInfo& target, const RenderOptions& options)
+{
+    const auto t0 = std::chrono::steady_clock::now();
+    if (!snapshot)
+        return makeError(ErrorCode::InvalidArgument, "null snapshot");
+    if (m_gpuReleased)
+        return makeError(ErrorCode::NotInitialized, "GPU resources were released; call restoreGpuResources()");
+    if (!target.color || !target.clearTarget || !target.loadTarget || !target.renderPassDescriptor)
+        return makeError(ErrorCode::InvalidArgument, "incomplete render target");
+
+    auto viewResult = RenderView::fromSnapshot(*snapshot, camera, target.size.width(), target.size.height(),
+                                               toMat4(m_graphics->clipSpaceCorrection()));
+    if (!viewResult)
+        return viewResult.error();
+    RenderView view = std::move(viewResult).value();
+    view.layerMask = options.layerMask;
+    view.clearColor = m_config.rendering.clearColor;
+
+    auto cbResult = m_graphics->beginOffscreenFrame();
+    if (!cbResult)
+        return cbResult.error();
+    QRhiCommandBuffer* cb = cbResult.value();
+
+    FrameStats stats;
+    stats.graphRecompiled = std::exchange(m_graphJustCompiled, false);
+    const std::uint64_t uploadsBefore = m_meshCache->uploadCount();
+    const std::uint64_t frameIndex = m_frameIndex++;
+    const FrameInfo frame{frameIndex, options.timeSeconds, options.viewIndex};
+
+    m_renderScene.apply(snapshot);
+    m_meshCache->beginFrame(frameIndex);
+    m_queues.clear();
+
+    QRhi* rhi = m_graphics->rhi();
+    QRhiResourceUpdateBatch* updates = rhi->nextResourceUpdateBatch();
+    FramePrepareContext prep(*m_graphics, updates, view, *m_meshCache, target.renderPassDescriptor, m_queues,
+                             frameIndex, m_log, stats);
+    for (std::uint32_t index : m_renderers.drawOrder()) {
+        prep.setCurrentRenderer(index);
+        m_renderers.at(index)->prepare(m_renderScene, prep);
+    }
+    m_queues.sortAll();
+    cb->resourceUpdate(updates);
+
+    RenderPassContext passContext(*m_graphics, cb, view, target, m_renderers, m_queues, m_renderScene, frame, stats,
+                                  m_compiled->viewColor(), m_compiled->viewDepth());
+    executeRenderGraph(*m_compiled, passContext);
+
+    if (options.readback) {
+        QRhiResourceUpdateBatch* rb = rhi->nextResourceUpdateBatch();
+        enqueueTextureReadback(rb, target.color, options.readback);
+        cb->resourceUpdate(rb);
+    }
+
+    if (auto end = m_graphics->endOffscreenFrame(); !end)
+        return end.error();
+
+    stats.meshUploads = static_cast<std::uint32_t>(m_meshCache->uploadCount() - uploadsBefore);
+    stats.cpuMilliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return stats;
+}
+
+void Engine::releaseGpuResources()
+{
+    if (m_gpuReleased)
+        return;
+    m_meshCache->releaseAll();
+    m_renderers.releaseAll(*m_graphics);
+    m_gpuReleased = true;
+}
+
+void Engine::restoreGpuResources()
+{
+    if (!m_gpuReleased)
+        return;
+    m_renderers.initializeAll(*m_graphics);
+    m_gpuReleased = false;
+}
+
+} // namespace mvx

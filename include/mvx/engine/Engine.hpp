@@ -1,0 +1,103 @@
+#pragma once
+
+#include <functional>
+#include <memory>
+
+#include <QImage>
+
+#include <mvx/engine/EngineConfig.hpp>
+#include <mvx/engine/Export.hpp>
+#include <mvx/geometry/MeshProvider.hpp>
+#include <mvx/graphics/GraphicsContext.hpp>
+#include <mvx/rendering/GpuMeshCache.hpp>
+#include <mvx/rendering/RenderGraph.hpp>
+#include <mvx/rendering/Renderer.hpp>
+#include <mvx/rendering/SceneExtractor.hpp>
+#include <mvx/scene/Scene.hpp>
+
+namespace mvx {
+
+class EngineBuilder;
+
+/// Per-call (per-view / per-frame) options.
+struct RenderOptions {
+    /// Receives the rendered image (read back from the target colour texture).
+    std::function<void(QImage)> readback;
+    std::uint32_t layerMask = 0xFFFFFFFFu;
+    std::uint32_t viewIndex = 0;
+    double timeSeconds = 0.0;
+};
+
+/// Coordinates graphics context, renderers, extraction, the render graph and
+/// frame execution. It is a coordinator: each concern lives in its own module.
+///
+/// Thread affinity: all methods except extract() belong to the render-owning
+/// thread (the thread that built the engine, unless the host moves it). extract()
+/// must run on the thread that owns the Scene. See docs/threading_model.md.
+class MVX_ENGINE_EXPORT Engine {
+public:
+    ~Engine();
+    Engine(const Engine&) = delete;
+    Engine& operator=(const Engine&) = delete;
+
+    [[nodiscard]] const EngineConfig& config() const noexcept { return m_config; }
+    [[nodiscard]] GraphicsContext& graphics() noexcept { return *m_graphics; }
+    [[nodiscard]] IMeshProvider& meshProvider() noexcept { return *m_meshProvider; }
+    /// The built-in in-memory provider, or nullptr when the application injected its own.
+    [[nodiscard]] MeshLibrary* meshLibrary() noexcept { return m_defaultLibrary; }
+    [[nodiscard]] RendererRegistry& renderers() noexcept { return m_renderers; }
+    [[nodiscard]] GpuMeshCache& gpuMeshes() noexcept { return *m_meshCache; }
+    [[nodiscard]] const SceneExtractor& extractor() const noexcept { return m_extractor; }
+
+    /// Replaces the render pipeline. The graph is compiled immediately; on
+    /// error the previous graph stays active.
+    [[nodiscard]] Result<void> setRenderGraph(RenderGraph graph);
+    [[nodiscard]] const CompiledRenderGraph& compiledGraph() const noexcept { return *m_compiled; }
+
+    /// Scene-owning thread: brings transforms up to date and returns an
+    /// immutable snapshot (re-extracted only when the scene changed).
+    [[nodiscard]] std::shared_ptr<const SceneSnapshot> extract(Scene& scene);
+
+    /// Single-threaded convenience: extract() + renderSnapshot().
+    [[nodiscard]] Result<FrameStats> render(Scene& scene, Entity camera, const RenderTargetInfo& target,
+                                            const RenderOptions& options = {});
+    /// Renders a snapshot with an engine-managed offscreen frame.
+    [[nodiscard]] Result<FrameStats> renderSnapshot(std::shared_ptr<const SceneSnapshot> snapshot, Entity camera,
+                                                    const RenderTargetInfo& target,
+                                                    const RenderOptions& options = {});
+
+    /// Releases GPU state (renderers, mesh cache) without touching CPU assets;
+    /// call before the graphics device goes away or is recreated.
+    void releaseGpuResources();
+    /// Re-initializes renderers after releaseGpuResources().
+    void restoreGpuResources();
+
+    [[nodiscard]] std::uint64_t framesRendered() const noexcept { return m_frameIndex; }
+
+private:
+    friend class EngineBuilder;
+    Engine() = default;
+
+    EngineConfig m_config;
+    Log m_log;
+    std::unique_ptr<GraphicsContext> m_graphics;
+    std::shared_ptr<IMeshProvider> m_meshProvider;
+    MeshLibrary* m_defaultLibrary = nullptr;
+    std::unique_ptr<GpuMeshCache> m_meshCache;
+    RendererRegistry m_renderers;
+    SceneExtractor m_extractor;
+    RenderScene m_renderScene;
+    RenderQueueSet m_queues;
+    std::shared_ptr<CompiledRenderGraph> m_compiled;
+    bool m_gpuReleased = false;
+
+    // snapshot cache
+    std::shared_ptr<const SceneSnapshot> m_cachedSnapshot;
+    std::uint32_t m_cachedSceneId = 0;
+    std::uint64_t m_cachedSceneVersion = ~0ull;
+    bool m_graphJustCompiled = false;
+
+    std::uint64_t m_frameIndex = 0;
+};
+
+} // namespace mvx

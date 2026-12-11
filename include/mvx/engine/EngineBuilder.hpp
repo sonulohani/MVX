@@ -1,0 +1,73 @@
+#pragma once
+
+#include <functional>
+#include <memory>
+#include <optional>
+#include <type_traits>
+#include <vector>
+
+#include <mvx/engine/Engine.hpp>
+
+namespace mvx {
+
+/// Fluent construction of an Engine. Everything the application wants to
+/// control is injected here; nothing is global.
+///
+///   auto engine = mvx::EngineBuilder{}
+///       .setConfig(config)
+///       .addRenderer<mvx::MeshRenderer>()
+///       .addRenderer<MyCustomRenderer>()
+///       .build();                       // Result<std::unique_ptr<Engine>>
+class MVX_ENGINE_EXPORT EngineBuilder {
+public:
+    using RendererFactory = std::function<std::unique_ptr<IRenderer>(const RendererFactoryContext&)>;
+
+    EngineBuilder& setConfig(EngineConfig config);
+    EngineBuilder& setLogger(LoggerPtr logger);
+    /// Replaces the default in-memory MeshLibrary.
+    EngineBuilder& setMeshProvider(std::shared_ptr<IMeshProvider> provider);
+    /// Model B: render with a QRhi owned by the host (never destroyed by MVX).
+    EngineBuilder& useExternalContext(QRhi* rhi);
+    /// Replaces the default render pipeline (Opaque + Transparent).
+    EngineBuilder& setRenderGraph(RenderGraph graph);
+
+    /// Typed factory: T is constructed from `const RendererFactoryContext&` if
+    /// possible, otherwise default-constructed.
+    template<class T>
+    EngineBuilder& addRenderer()
+    {
+        return addRendererFactory([]([[maybe_unused]] const RendererFactoryContext& ctx) -> std::unique_ptr<IRenderer> {
+            if constexpr (std::is_constructible_v<T, const RendererFactoryContext&>)
+                return std::make_unique<T>(ctx);
+            else
+                return std::make_unique<T>();
+        });
+    }
+    /// Explicit instance (used once; building twice from the same builder fails).
+    EngineBuilder& addRenderer(std::unique_ptr<IRenderer> renderer);
+    EngineBuilder& addRendererFactory(RendererFactory factory);
+
+    /// Registers extraction of an application component into render-side data.
+    template<class Component, class Item, class Fn>
+    EngineBuilder& addExtractor(Fn fn)
+    {
+        m_extractorSetup.push_back(
+            [fn = std::move(fn)](SceneExtractor& e) { e.registerExtractor<Component, Item>(fn); });
+        return *this;
+    }
+
+    /// Validates the configuration, creates/borrows the graphics context,
+    /// instantiates and initializes renderers and compiles the render graph.
+    [[nodiscard]] Result<std::unique_ptr<Engine>> build();
+
+private:
+    EngineConfig m_config;
+    LoggerPtr m_logger;
+    std::shared_ptr<IMeshProvider> m_meshProvider;
+    QRhi* m_externalRhi = nullptr;
+    std::optional<RenderGraph> m_graph;
+    std::vector<RendererFactory> m_rendererFactories;
+    std::vector<std::function<void(SceneExtractor&)>> m_extractorSetup;
+};
+
+} // namespace mvx
