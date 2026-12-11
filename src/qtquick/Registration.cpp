@@ -8,6 +8,7 @@
 
 #include <QtQml/qqml.h>
 
+#include <mvx/qtquick/CsgVisualizer.hpp>
 #include <mvx/qtquick/MeshView.hpp>
 #include <mvx/qtquick/OrbitCameraController.hpp>
 #include <mvx/qtquick/SceneWindow.hpp>
@@ -20,6 +21,7 @@ void registerQmlTypes(const char* uri, int major, int minor)
     qmlRegisterType<Session>(uri, major, minor, "Session");
     qmlRegisterType<SceneWindow>(uri, major, minor, "SceneWindow");
     qmlRegisterType<MeshView>(uri, major, minor, "MeshView");
+    qmlRegisterType<CsgVisualizer>(uri, major, minor, "CSGVisualizer");
     qmlRegisterUncreatableType<OrbitCameraController>(uri, major, minor, "OrbitCameraController",
                                                       "created by Session");
 }

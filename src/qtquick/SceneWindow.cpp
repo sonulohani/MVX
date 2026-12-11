@@ -15,6 +15,7 @@
 
 #include <mvx/graphics/OffscreenTarget.hpp>
 #include <mvx/qtquick/OrbitCameraController.hpp>
+#include <mvx/csg/CsgRenderer.hpp>
 #include <mvx/rendering/MeshRenderer.hpp>
 
 namespace mvx::qtquick {
@@ -56,6 +57,17 @@ protected:
             ensureEngine();
         if (m_engine)
             m_snapshot = m_engine->extract(m_session->scene()); // GUI thread is blocked here
+        QString sceneError;
+        if (m_snapshot) {
+            for (const std::string& d : m_snapshot->diagnostics)
+                sceneError += (sceneError.isEmpty() ? "" : "\n") + QString::fromStdString(d);
+        }
+        if (sceneError != m_sceneError) {
+            m_sceneError = sceneError;
+            if (!sceneError.isEmpty())
+                qWarning().noquote() << "MVX:" << sceneError;
+            m_dirty = true;
+        }
         publish();
     }
 
@@ -90,6 +102,10 @@ private:
         builder.setMeshProvider(m_session->meshLibrary());
         builder.useExternalContext(rhi());
         builder.addRenderer<MeshRenderer>(); // built in; the setup callback must not add it again
+        // GPU CSG (CSGVisualizer / MeshView.csgRole): costs nothing while the scene has no CSG operands.
+        builder.addSceneExtractor(csgSceneExtractor(m_session->meshLibrary()));
+        builder.addRenderer<CsgRenderer>();
+        builder.setRenderGraph(makeCsgRenderGraph());
         if (const auto setup = m_session->engineSetup())
             setup(builder);
         auto engine = builder.build();
@@ -122,9 +138,9 @@ private:
         m_dirty = false;
         m_publishedFrames = m_frames;
         QMetaObject::invokeMethod(
-            m_owner.data(), [owner = m_owner, error = m_error, frames = m_frames] {
+            m_owner.data(), [owner = m_owner, error = m_error, sceneError = m_sceneError, frames = m_frames] {
                 if (owner)
-                    owner->reportRenderState(error, frames);
+                    owner->reportRenderState(error, sceneError, frames);
             },
             Qt::QueuedConnection);
     }
@@ -135,7 +151,7 @@ private:
     std::unique_ptr<Engine> m_engine;
     std::unique_ptr<OffscreenTarget> m_target;
     std::shared_ptr<const SceneRenderData> m_snapshot;
-    QString m_error, m_engineError;
+    QString m_error, m_engineError, m_sceneError;
     bool m_dirty = false;
     int m_frames = 0, m_publishedFrames = 0;
 };
@@ -172,8 +188,12 @@ void SceneWindow::setInteractive(bool interactive)
     emit interactiveChanged();
 }
 
-void SceneWindow::reportRenderState(const QString& error, int frames)
+void SceneWindow::reportRenderState(const QString& error, const QString& sceneError, int frames)
 {
+    if (sceneError != m_sceneError) {
+        m_sceneError = sceneError;
+        emit sceneErrorChanged();
+    }
     if (error != m_error) {
         m_error = error;
         emit errorChanged();

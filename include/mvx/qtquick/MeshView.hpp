@@ -15,6 +15,7 @@
 
 #include <memory>
 
+#include <mvx/csg/CsgComponent.hpp>
 #include <mvx/geometry/MeshIo.hpp>
 #include <mvx/qtquick/Export.hpp>
 #include <mvx/qtquick/Session.hpp>
@@ -40,7 +41,29 @@ class MVX_QTQUICK_EXPORT MeshView : public QObject {
     Q_PROPERTY(double opacity READ opacity WRITE setOpacity NOTIFY changed)
     Q_PROPERTY(bool visible READ isVisible WRITE setVisible NOTIFY changed)
     Q_PROPERTY(bool wireframe READ wireframe WRITE setWireframe NOTIFY changed)
+    // GPU CSG (needs a CSGVisualizer-capable SceneWindow; see docs/gpu_csg.md). The mesh must be closed, manifold and
+    // outward oriented. A CSG operand is drawn by the CSG renderer only.
+    /// None: an ordinary mesh. Base: the mesh that is cut or painted (needs a unique non-zero instanceId).
+    Q_PROPERTY(CsgRole csgRole READ csgRole WRITE setCsgRole NOTIFY changed)
+    /// Bases: unique id. Tools: optional, only needed to be another operand's parentId.
+    Q_PROPERTY(int instanceId READ instanceId WRITE setInstanceId NOTIFY changed)
+    /// Subtract/Paint tools: instanceId of the base they affect (forward references are fine).
+    Q_PROPERTY(int targetId READ targetId WRITE setTargetId NOTIFY changed)
+    /// Placement: instanceId of another operand whose transform is applied on top of this one's. 0 = none.
+    Q_PROPERTY(int parentId READ parentId WRITE setParentId NOTIFY changed)
+    Q_PROPERTY(SurfaceMode surfaceMode READ surfaceMode WRITE setSurfaceMode NOTIFY changed)
+    /// Subtract tools: colour the cut faces with this tool's colour instead of the base colour.
+    Q_PROPERTY(bool colorCutFaces READ colorCutFaces WRITE setColorCutFaces NOTIFY changed)
+    /// Paint tools: also show the tool's interior surface inside the remaining solid (translucent).
+    Q_PROPERTY(bool paintInside READ paintInside WRITE setPaintInside NOTIFY changed)
 public:
+    enum class CsgRole { None, Base, Subtract, Paint };
+    Q_ENUM(CsgRole)
+    /// Bases: which result surfaces are shown. Front: nearest; FrontAndBack: nearest and farthest; All: nearest
+    /// CSGVisualizer.maxLayers.
+    enum class SurfaceMode { Front, FrontAndBack, All };
+    Q_ENUM(SurfaceMode)
+
     /// `size`: Box = edge lengths; Sphere = (diameter, -, -); Cylinder = (diameter, -, height).
     enum class Shape { Box, Sphere, Cylinder };
     Q_ENUM(Shape)
@@ -85,6 +108,21 @@ public:
     [[nodiscard]] bool wireframe() const noexcept { return m_wireframe; }
     void setWireframe(bool wireframe);
 
+    [[nodiscard]] CsgRole csgRole() const noexcept { return m_csgRole; }
+    void setCsgRole(CsgRole role);
+    [[nodiscard]] int instanceId() const noexcept { return m_instanceId; }
+    void setInstanceId(int id);
+    [[nodiscard]] int targetId() const noexcept { return m_targetId; }
+    void setTargetId(int id);
+    [[nodiscard]] int parentId() const noexcept { return m_parentId; }
+    void setParentId(int id);
+    [[nodiscard]] SurfaceMode surfaceMode() const noexcept { return m_surfaceMode; }
+    void setSurfaceMode(SurfaceMode mode);
+    [[nodiscard]] bool colorCutFaces() const noexcept { return m_colorCutFaces; }
+    void setColorCutFaces(bool on);
+    [[nodiscard]] bool paintInside() const noexcept { return m_paintInside; }
+    void setPaintInside(bool on);
+
     /// The scene entity, null while no session is assigned.
     [[nodiscard]] Entity entity() const noexcept { return m_entity; }
 
@@ -99,6 +137,8 @@ private:
     void loadSource();
     void writeMaterial();
     void writeTransform();
+    void writeCsg();
+    void csgChanged();
 
     QPointer<Session> m_session;
     Entity m_entity;
@@ -117,6 +157,10 @@ private:
     double m_opacity = 1.0;
     bool m_visible = true;
     bool m_wireframe = false;
+    CsgRole m_csgRole = CsgRole::None;
+    int m_instanceId = 0, m_targetId = 0, m_parentId = 0;
+    SurfaceMode m_surfaceMode = SurfaceMode::Front;
+    bool m_colorCutFaces = false, m_paintInside = false;
 };
 
 } // namespace mvx::qtquick

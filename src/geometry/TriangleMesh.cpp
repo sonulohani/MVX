@@ -99,9 +99,12 @@ TriangleMesh makeSphere(double radius, int segments, int rings)
     rings = std::max(rings, 2);
     for (int r = 0; r <= rings; ++r) {
         const double phi = std::numbers::pi * r / rings; // 0 at +Z pole
+        // exact values at the poles and the seam, so coincident vertices are bit-identical (welding, CSG)
+        const double sinPhi = (r == 0 || r == rings) ? 0.0 : std::sin(phi);
+        const double cosPhi = r == 0 ? 1.0 : r == rings ? -1.0 : std::cos(phi);
         for (int s = 0; s <= segments; ++s) {
-            const double theta = 2.0 * std::numbers::pi * s / segments;
-            const Vec3 n{std::sin(phi) * std::cos(theta), std::sin(phi) * std::sin(theta), std::cos(phi)};
+            const double theta = 2.0 * std::numbers::pi * (s == segments ? 0 : s) / segments;
+            const Vec3 n{sinPhi * std::cos(theta), sinPhi * std::sin(theta), cosPhi};
             m.positions.push_back(toFloat(n * radius));
             m.normals.push_back(toFloat(n));
         }
@@ -123,7 +126,7 @@ TriangleMesh makeCylinder(double radius, double height, int segments)
     TriangleMesh m;
     segments = std::max(segments, 3);
     for (int s = 0; s <= segments; ++s) {
-        const double theta = 2.0 * std::numbers::pi * s / segments;
+        const double theta = 2.0 * std::numbers::pi * (s == segments ? 0 : s) / segments; // exact seam
         const Vec3 n{std::cos(theta), std::sin(theta), 0};
         m.positions.push_back(toFloat(Vec3{n.x * radius, n.y * radius, 0}));
         m.normals.push_back(toFloat(n));
@@ -142,7 +145,7 @@ TriangleMesh makeCylinder(double radius, double height, int segments)
         m.positions.push_back({0, 0, static_cast<float>(z)});
         m.normals.push_back(n);
         for (int s = 0; s <= segments; ++s) {
-            const double theta = 2.0 * std::numbers::pi * s / segments;
+            const double theta = 2.0 * std::numbers::pi * (s == segments ? 0 : s) / segments;
             m.positions.push_back(toFloat(Vec3{std::cos(theta) * radius, std::sin(theta) * radius, z}));
             m.normals.push_back(n);
         }

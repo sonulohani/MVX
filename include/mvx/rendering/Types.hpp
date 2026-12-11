@@ -28,6 +28,10 @@ inline constexpr RenderCategory Picking{4};
 inline constexpr RenderCategory OitTransparent{5};
 /// Transparent geometry drawn with depth peeling (see DepthPeelPass).
 inline constexpr RenderCategory Peeled{6};
+/// GPU CSG (mvx::Csg): fragment collection, then the resolve of opaque and of translucent stacks.
+inline constexpr RenderCategory CsgCollect{7};
+inline constexpr RenderCategory CsgResolveOpaque{8};
+inline constexpr RenderCategory CsgResolveBlend{9};
 } // namespace categories
 
 enum class LoadOp { Clear, Load };

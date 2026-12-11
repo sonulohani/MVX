@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <typeindex>
 #include <unordered_map>
 #include <vector>
@@ -62,6 +63,10 @@ public:
     std::vector<MeshItem> meshes;
     std::vector<CameraItem> cameras;
     std::vector<LightItem> lights;
+
+    /// Problems found while extracting (invalid CSG operands, ...). Extraction continues past them: the
+    /// offending data is dropped and a message is recorded here. Hosts report them (Qt Quick: sceneError).
+    std::vector<std::string> diagnostics;
 
     /// Application-defined extracted data of type Item (empty if none).
     template<class Item>

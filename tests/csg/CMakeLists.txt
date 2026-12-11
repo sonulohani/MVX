@@ -1,0 +1,7 @@
+mvx_add_test(csg_capacity_policy_tests SOURCES tst_capacity_policy.cpp LINK MVX::Csg)
+mvx_add_test(gpu_csg_model_tests SOURCES tst_model.cpp LINK MVX::Csg)
+mvx_add_test(gpu_csg_render_tests GPU SOURCES tst_render.cpp LINK MVX::Csg MVX::Engine)
+target_include_directories(gpu_csg_render_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)
+if(MVX_BUILD_QTQUICK)
+    mvx_add_test(gpu_csg_quick_tests GPU SOURCES tst_quick.cpp LINK MVX::QtQuick MVX::Csg)
+endif()

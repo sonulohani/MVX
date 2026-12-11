@@ -63,6 +63,8 @@ public:
     void setPeel(PeelTargets* peel) noexcept { m_peel = peel; }
     /// Layer reported to renderers by drawQueue() (-1 outside peeling).
     void setPeelLayer(int layer) noexcept { m_peelLayer = layer; }
+    /// The registered renderer with this id (passes that cooperate with one renderer), or nullptr.
+    [[nodiscard]] IRenderer* findRenderer(RendererId id) const { return m_renderers.find(id); }
     [[nodiscard]] bool queueEmpty(RenderCategory category) const { return m_queues.queue(category).empty(); }
     [[nodiscard]] QRhiCommandBuffer* cb() const noexcept { return m_cb; }
     [[nodiscard]] const RenderTargetInfo& target() const noexcept { return m_target; }

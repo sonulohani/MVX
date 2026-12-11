@@ -10,7 +10,7 @@
 
 namespace mvx::qtquick {
 
-/// Registers `Session`, `SceneWindow`, `MeshView` and `OrbitCameraController`
+/// Registers `Session`, `SceneWindow`, `MeshView`, `CSGVisualizer` and `OrbitCameraController`
 /// with the QML engine under `uri` (default "MVX.QtQuick"). Call once, before
 /// loading QML. Uses explicit registration so the library needs no QML plugin.
 MVX_QTQUICK_EXPORT void registerQmlTypes(const char* uri = "MVX.QtQuick", int major = 1, int minor = 0);

@@ -50,5 +50,5 @@ reports the result. Resolution drops; nothing is streamed.
 ## Not included
 
 * A-buffer / per-pixel linked lists (needs capability gating and storage buffers in the fragment stage).
-* GPU CSG.
+* GPU CSG as a general feature: see [gpu_csg.md](gpu_csg.md) for the image-based preview.
 * Bricked or streamed volumes, oblique/curved MPR, a Qt Quick wrapper for volume and MPR views.

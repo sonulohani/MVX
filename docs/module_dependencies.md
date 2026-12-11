@@ -16,6 +16,7 @@ flowchart BT
     Rendering["MVX::Rendering<br/>extraction, renderers, render graph"]
     Engine["MVX::Engine<br/>builder, config, orchestration"]
     Imaging["MVX::Imaging"]
+    Csg["MVX::Csg"]
     Volume["MVX::Volume"]
     Picking["MVX::Picking (planned)"]
     Medical["MVX::Medical"]
@@ -29,11 +30,13 @@ flowchart BT
     Rendering --> Graphics
     Engine --> Rendering
     Imaging --> Core
+    Csg --> Rendering
     Volume --> Rendering
     Volume --> Imaging
     Picking --> Rendering
     Medical --> Imaging
     QtQuick --> Engine
+    QtQuick --> Csg
 ```
 
 | Target | Public link dependencies | Third-party |
@@ -46,6 +49,7 @@ flowchart BT
 | `MVX::Engine` | Rendering | – |
 | `MVX::Imaging` | Core | – |
 | `MVX::Volume` | Rendering, Imaging | Qt6::ShaderTools (build time) |
+| `MVX::Csg` | Rendering | Qt6::ShaderTools (build time) |
 | `MVX::Medical` | Imaging | – |
 
 Notes:

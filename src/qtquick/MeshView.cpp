@@ -56,6 +56,7 @@ void MeshView::attach()
     rebuildMesh();
     writeMaterial();
     writeTransform();
+    writeCsg();
     m_session->notifyChanged();
 }
 
@@ -127,6 +128,84 @@ void MeshView::writeTransform()
 {
     m_session->scene().setLocalTransform(
         m_entity, Transform::fromTranslation({m_position.x(), m_position.y(), m_position.z()}));
+}
+
+void MeshView::writeCsg()
+{
+    Scene& scene = m_session->scene();
+    if (m_csgRole == CsgRole::None) {
+        scene.removeComponent<mvx::CsgComponent>(m_entity);
+        return;
+    }
+    mvx::CsgComponent c;
+    c.role = m_csgRole == CsgRole::Base ? mvx::CsgRole::Base
+             : m_csgRole == CsgRole::Subtract ? mvx::CsgRole::Subtract : mvx::CsgRole::Paint;
+    c.instanceId = static_cast<std::uint32_t>(std::max(m_instanceId, 0));
+    c.targetId = static_cast<std::uint32_t>(std::max(m_targetId, 0));
+    c.parentId = static_cast<std::uint32_t>(std::max(m_parentId, 0));
+    c.surfaceMode = static_cast<mvx::CsgSurfaceMode>(m_surfaceMode);
+    c.colorCutFaces = m_colorCutFaces;
+    c.paintInside = m_paintInside;
+    scene.addComponent<mvx::CsgComponent>(m_entity, c);
+}
+
+void MeshView::csgChanged()
+{
+    if (m_session && !m_entity.isNull()) {
+        writeCsg();
+        m_session->notifyChanged();
+    }
+    emit changed();
+}
+
+void MeshView::setCsgRole(CsgRole role)
+{
+    if (role == m_csgRole)
+        return;
+    m_csgRole = role;
+    csgChanged();
+}
+void MeshView::setInstanceId(int id)
+{
+    if (id == m_instanceId)
+        return;
+    m_instanceId = id;
+    csgChanged();
+}
+void MeshView::setTargetId(int id)
+{
+    if (id == m_targetId)
+        return;
+    m_targetId = id;
+    csgChanged();
+}
+void MeshView::setParentId(int id)
+{
+    if (id == m_parentId)
+        return;
+    m_parentId = id;
+    csgChanged();
+}
+void MeshView::setSurfaceMode(SurfaceMode mode)
+{
+    if (mode == m_surfaceMode)
+        return;
+    m_surfaceMode = mode;
+    csgChanged();
+}
+void MeshView::setColorCutFaces(bool on)
+{
+    if (on == m_colorCutFaces)
+        return;
+    m_colorCutFaces = on;
+    csgChanged();
+}
+void MeshView::setPaintInside(bool on)
+{
+    if (on == m_paintInside)
+        return;
+    m_paintInside = on;
+    csgChanged();
 }
 
 void MeshView::setShape(Shape shape)

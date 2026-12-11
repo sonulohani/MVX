@@ -54,6 +54,14 @@ public:
         });
     }
 
+    /// Whole-scene extractor for data that needs cross-entity resolution (ids, forward references, limits).
+    /// fn(const Scene&, SceneRenderData&) runs once per extraction and may append to `diagnostics`.
+    template<class Fn>
+    void registerSceneExtractor(Fn fn)
+    {
+        m_custom.push_back([fn = std::move(fn)](const Scene& scene, SceneRenderData& out) { fn(scene, out); });
+    }
+
     [[nodiscard]] std::size_t customExtractorCount() const noexcept { return m_custom.size(); }
 
     /// Extracts built-in and custom data. Does not modify the scene.

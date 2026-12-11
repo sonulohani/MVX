@@ -62,6 +62,14 @@ public:
         return *this;
     }
 
+    /// Registers a whole-scene extractor: fn(const Scene&, SceneRenderData&).
+    template<class Fn>
+    EngineBuilder& addSceneExtractor(Fn fn)
+    {
+        m_extractorSetup.push_back([fn = std::move(fn)](SceneExtractor& e) { e.registerSceneExtractor(fn); });
+        return *this;
+    }
+
     /// Validates the configuration, creates/borrows the graphics context,
     /// instantiates and initializes renderers and compiles the render graph.
     [[nodiscard]] Result<std::unique_ptr<Engine>> build();
