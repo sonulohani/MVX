@@ -12,7 +12,7 @@ work lands.
 | 4 | Qt Quick: `QQuickRhiItem` `SceneWindow`, cameras, `OrbitCameraController`, `MeshView`, borrowed context, host-managed frames | done (optional `MVX_BUILD_QTQUICK`) |
 | 5 | Advanced mesh rendering: lighting variants, wireframe, MSAA resolve, layers, clipping, GPU picking, weighted-blended OIT | done (see [mesh_rendering.md](mesh_rendering.md)) |
 | 6 | Medical: `Imaging`, `Volume` (3D textures, ray marching, transfer functions, window/level), MPR, GPU slicing, landmarks, measurements, LPS/RAS utilities | done (see [medical_imaging_and_volume.md](medical_imaging_and_volume.md)); DICOM/NIfTI loaders, volume bricking and a Qt Quick wrapper are not included |
-| 7 | Depth peeling, A-buffer (capability gated), GPU CSG, large volumes, synchronized medical views, planning overlays | planned |
+| 7 | Depth peeling, synchronized MPR views, line overlays, large-volume downsampling | done (see [depth_peeling_and_mpr_views.md](depth_peeling_and_mpr_views.md)); A-buffer, GPU CSG, bricked/streamed volumes and a Qt Quick volume wrapper are not included |
 | 8 | Profiling hooks, budgets and eviction, pipeline cache, pooling, incremental sync, async uploads, benchmarks, packaging, API freeze | planned |
 
 ## Known simplifications done (honest list)
