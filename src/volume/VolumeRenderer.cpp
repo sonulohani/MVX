@@ -34,6 +34,8 @@ struct VolumeUbo {
 
 struct GpuVolume {
     RhiPtr<QRhiTexture> texture;
+    std::shared_ptr<const ImageVolume> effective; ///< what is on the GPU (the source, or a downsampled copy)
+    int factor = 1;
     std::uint64_t revision = 0;
     std::uint64_t lastUsed = 0;
     std::int64_t bytes = 0;
@@ -98,6 +100,8 @@ struct VolumeRenderer::Impl {
     std::vector<Draw> draws;
     std::unordered_map<PipelineKey, RhiPtr<QRhiGraphicsPipeline>, PipelineKeyHash> pipelines;
     std::uint64_t uploads = 0;
+    int maxDimension = 0;          // 0: device limit
+    std::int64_t maxBytes = 0;     // 0: unlimited
     bool ready = false;
 
     bool growUbo(QRhi* rhi, std::uint32_t cap)
@@ -109,7 +113,29 @@ struct VolumeRenderer::Impl {
         return true; // drawSlots notice the new buffer and rebuild their bindings
     }
 
-    GpuVolume* residentVolume(GraphicsContext& gfx, VolumeHandle handle, const ImageVolume& vol,
+    /// Smallest downsample factor whose result fits the configured and device limits.
+    int factorFor(const GraphicsContext& gfx, const VolumeGeometry& g, std::size_t bpv) const
+    {
+        int limit = gfx.capabilities().maxTextureSize > 0 ? gfx.capabilities().maxTextureSize : 2048;
+        if (maxDimension > 0)
+            limit = std::min(limit, maxDimension);
+        int f = 1;
+        auto fits = [&](int factor) {
+            std::int64_t voxels = 1;
+            for (int a = 0; a < 3; ++a) {
+                const int n = (g.dims[static_cast<std::size_t>(a)] + factor - 1) / factor;
+                if (n > limit)
+                    return false;
+                voxels *= n;
+            }
+            return maxBytes <= 0 || voxels * static_cast<std::int64_t>(bpv) <= maxBytes;
+        };
+        while (!fits(f) && f < 64)
+            ++f;
+        return f;
+    }
+
+    GpuVolume* residentVolume(GraphicsContext& gfx, VolumeHandle handle, const std::shared_ptr<const ImageVolume>& source,
                               std::uint64_t revision, std::uint64_t frame, QRhiResourceUpdateBatch* up)
     {
         auto it = volumes.find(handle);
@@ -118,28 +144,55 @@ struct VolumeRenderer::Impl {
             return &it->second;
         }
         QRhi* rhi = gfx.rhi();
-        const auto& g = vol.geometry();
-        const QRhiTexture::Format fmt = textureFormat(vol.type());
+        const QRhiTexture::Format fmt = textureFormat(source->type());
         if (!rhi->isTextureFormatSupported(fmt)) {
             gfx.log().error("VolumeRenderer: the device cannot sample this voxel format");
             return nullptr;
         }
-        auto tex = adopt(rhi->newTexture(fmt, g.dims[0], g.dims[1], g.dims[2], 1, QRhiTexture::ThreeDimensional));
-        if (!tex->create()) {
-            gfx.log().error("VolumeRenderer: 3D texture creation failed (volume too large for this device?)");
-            return nullptr;
+
+        // Pick a downsample factor from the limits, and retry with a coarser one if the device still refuses.
+        int factor = factorFor(gfx, source->geometry(), bytesPerVoxel(source->type()));
+        std::shared_ptr<const ImageVolume> vol;
+        RhiPtr<QRhiTexture> tex;
+        for (;; ++factor) {
+            if (factor == 1) {
+                vol = source;
+            } else {
+                auto ds = source->downsampled(factor);
+                if (!ds) {
+                    gfx.log().error("VolumeRenderer: downsampling failed: " + ds.error().message);
+                    return nullptr;
+                }
+                vol = ds.value();
+            }
+            const auto& g = vol->geometry();
+            tex = adopt(rhi->newTexture(fmt, g.dims[0], g.dims[1], g.dims[2], 1, QRhiTexture::ThreeDimensional));
+            if (tex->create())
+                break;
+            if (factor >= 64) {
+                gfx.log().error("VolumeRenderer: 3D texture creation failed");
+                return nullptr;
+            }
         }
+        if (factor > 1) {
+            const auto& sg = source->geometry();
+            gfx.log().warning("VolumeRenderer: volume " + std::to_string(sg.dims[0]) + "x" + std::to_string(sg.dims[1]) +
+                              "x" + std::to_string(sg.dims[2]) + " exceeds the texture limits; rendering a " +
+                              std::to_string(factor) + "x downsampled copy");
+        }
+
         // One upload entry per depth slice; Int16 is biased to unsigned so R16 normalises it.
+        const auto& g = vol->geometry();
         const std::size_t sliceVoxels = static_cast<std::size_t>(g.dims[0]) * static_cast<std::size_t>(g.dims[1]);
-        const std::size_t bpv = bytesPerVoxel(vol.type());
-        const auto bytes = vol.bytes();
+        const std::size_t bpv = bytesPerVoxel(vol->type());
+        const auto bytes = vol->bytes();
         QRhiTextureUploadDescription desc;
         QList<QRhiTextureUploadEntry> entries;
         entries.reserve(g.dims[2]);
         for (int z = 0; z < g.dims[2]; ++z) {
             const std::byte* src = bytes.data() + static_cast<std::size_t>(z) * sliceVoxels * bpv;
             QByteArray slice(reinterpret_cast<const char*>(src), static_cast<qsizetype>(sliceVoxels * bpv));
-            if (vol.type() == VoxelType::Int16) {
+            if (vol->type() == VoxelType::Int16) {
                 auto* p = reinterpret_cast<std::uint16_t*>(slice.data());
                 for (std::size_t i = 0; i < sliceVoxels; ++i)
                     p[i] = static_cast<std::uint16_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(p[i])) + 32768);
@@ -153,9 +206,11 @@ struct VolumeRenderer::Impl {
         if (gv.bytes)
             gfx.trackAllocation(-gv.bytes);
         gv.texture = std::move(tex);
+        gv.effective = vol;
+        gv.factor = factor;
         gv.revision = revision;
         gv.lastUsed = frame;
-        gv.bytes = vol.byteSize();
+        gv.bytes = vol->byteSize();
         gfx.trackAllocation(gv.bytes);
         ++uploads;
         return &gv;
@@ -226,6 +281,13 @@ VolumeRenderer::~VolumeRenderer() = default;
 
 std::uint64_t VolumeRenderer::textureUploads() const noexcept { return d->uploads; }
 std::size_t VolumeRenderer::residentVolumes() const noexcept { return d->volumes.size(); }
+void VolumeRenderer::setMaxTextureDimension(int voxels) { d->maxDimension = std::max(voxels, 0); }
+void VolumeRenderer::setMaxTextureBytes(std::int64_t bytes) { d->maxBytes = std::max<std::int64_t>(bytes, 0); }
+int VolumeRenderer::downsampleFactor(VolumeHandle handle) const
+{
+    const auto it = d->volumes.find(handle);
+    return it == d->volumes.end() ? 0 : it->second.factor;
+}
 
 void VolumeRenderer::initialize(GraphicsContext& gfx)
 {
@@ -297,11 +359,12 @@ void VolumeRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
         const auto vol = d->provider->volume(item->volume);
         if (!vol)
             continue;
-        GpuVolume* gv = d->residentVolume(gfx, item->volume, *vol, d->provider->revision(item->volume), frame, up);
+        GpuVolume* gv = d->residentVolume(gfx, item->volume, vol, d->provider->revision(item->volume), frame, up);
         if (!gv)
             continue;
 
-        const VolumeGeometry& g = vol->geometry();
+        const ImageVolume& gpuVol = *gv->effective; // possibly a downsampled copy of `vol`
+        const VolumeGeometry& g = gpuVol.geometry();
         const auto texToPatient = inverse(g.patientToTextureMatrix());
         if (!texToPatient)
             continue;
@@ -328,9 +391,9 @@ void VolumeRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
         const bool inside = eyeTex.x > margin && eyeTex.x < 1 - margin && eyeTex.y > margin && eyeTex.y < 1 - margin &&
                             eyeTex.z > margin && eyeTex.z < 1 - margin;
 
-        const auto enc = vol->textureEncoding();
-        const double A = enc.scale * vol->rescaleSlope();
-        const double B = enc.offset * vol->rescaleSlope() + vol->rescaleIntercept();
+        const auto enc = gpuVol.textureEncoding();
+        const double A = enc.scale * gpuVol.rescaleSlope();
+        const double B = enc.offset * gpuVol.rescaleSlope() + gpuVol.rescaleIntercept();
         const double low = item->window.low();
         const double width = std::max(item->window.high() - low, 1e-3);
 

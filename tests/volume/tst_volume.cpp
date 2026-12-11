@@ -245,6 +245,44 @@ private slots:
         QVERIFY(isBackground(img.pixelColor(64, 64)));
     }
 
+    void volumesOverTheLimitAreDownsampledAndStillPlacedCorrectly()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        Rig rig;
+        QVERIFY(setupRig(rig));
+        rig.renderer->setMaxTextureDimension(32); // the 64^3 phantom needs a 2x reduction
+        configure(rig, [](VolumeComponent& v) {
+            v.mode = VolumeRenderMode::Mip;
+            v.transferFunction = TransferFunction::opaqueGrayscale();
+        });
+        QImage img;
+        auto stats = renderTo(rig, img);
+        QVERIFY2(stats.ok(), stats.ok() ? "" : stats.error().message.c_str());
+        QCOMPARE(rig.renderer->downsampleFactor(rig.handle), 2);
+        QCOMPARE(rig.renderer->downsampleFactor(VolumeHandle{}), 0);
+        // same picture as the full-resolution case: bone sphere bright, cavity ray still tissue, box in place
+        QVERIFY(gray(img, 19) > 240);
+        QVERIFY(std::abs(gray(img, -19) - 128) < 12);
+        QVERIFY(isBackground(img.pixelColor(2, 2)));
+        QVERIFY(!isBackground(img.pixelColor(64 + 50, 64)));   // inside the 128 mm box (+-51 px)
+        QVERIFY(isBackground(img.pixelColor(64 + 56, 64)));    // outside it
+        QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+    }
+
+    void byteLimitAlsoDownsamples()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        Rig rig;
+        QVERIFY(setupRig(rig));
+        const auto bytes = rig.library->volume(rig.handle)->byteSize();
+        rig.renderer->setMaxTextureBytes(bytes / 4); // forces at least 2x (8x fewer voxels)
+        QImage img;
+        QVERIFY(renderTo(rig, img).ok());
+        QVERIFY(rig.renderer->downsampleFactor(rig.handle) >= 2);
+    }
+
     void cameraInsideTheVolumeStillRenders()
     {
         MVX_CONTEXT_OR_SKIP(probe);

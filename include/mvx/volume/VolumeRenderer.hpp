@@ -25,6 +25,9 @@ namespace mvx {
 ///   builder.addExtractor<VolumeComponent, VolumeItem>(volumeExtractor())
 ///          .addRenderer(std::make_unique<VolumeRenderer>(library));
 ///
+/// Large volumes are downsampled to fit the device and configured limits (see setMaxTextureDimension);
+/// bricked streaming of volumes that do not fit at full resolution is not implemented.
+///
 /// Limitations: opaque geometry inside the volume does not occlude samples behind
 /// it (only the box faces are depth-tested); with the camera inside the box the
 /// depth test is off. Needs a single-sampled or multisampled colour target alike.
@@ -45,6 +48,15 @@ public:
     [[nodiscard]] std::uint64_t textureUploads() const noexcept;
     /// Volumes currently resident on the GPU.
     [[nodiscard]] std::size_t residentVolumes() const noexcept;
+
+    /// Largest 3D texture edge in voxels (0 = the device limit). Larger volumes are box-averaged down by the
+    /// smallest integer factor that fits and a warning is logged; geometry and rendering stay correct, only the
+    /// resolution drops. Applies to volumes uploaded after the call (bump the library revision to re-upload).
+    void setMaxTextureDimension(int voxels);
+    /// Largest GPU memory for one volume in bytes (0 = unlimited); same downsampling rule.
+    void setMaxTextureBytes(std::int64_t bytes);
+    /// Downsample factor of a resident volume (1 = full resolution), 0 when it is not resident.
+    [[nodiscard]] int downsampleFactor(VolumeHandle handle) const;
 
 private:
     struct Impl;

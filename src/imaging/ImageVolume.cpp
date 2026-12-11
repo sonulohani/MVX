@@ -110,3 +110,46 @@ ImageVolume::TextureEncoding ImageVolume::textureEncoding() const noexcept
 }
 
 } // namespace mvx
+
+namespace mvx {
+
+Result<std::shared_ptr<const ImageVolume>> ImageVolume::downsampled(int factor) const
+{
+    if (factor < 1)
+        return makeError(ErrorCode::InvalidArgument, "downsample factor must be at least 1");
+    VolumeGeometry g = m_geometry;
+    for (int a = 0; a < 3; ++a)
+        g.dims[static_cast<std::size_t>(a)] = (m_geometry.dims[static_cast<std::size_t>(a)] + factor - 1) / factor;
+    g.spacing = m_geometry.spacing * static_cast<double>(factor);
+    const double shift = 0.5 * (factor - 1);
+    g.origin = m_geometry.origin + m_geometry.direction[0] * (shift * m_geometry.spacing.x) +
+               m_geometry.direction[1] * (shift * m_geometry.spacing.y) +
+               m_geometry.direction[2] * (shift * m_geometry.spacing.z);
+
+    const std::size_t bpv = bytesPerVoxel(m_type);
+    std::vector<std::byte> out(static_cast<std::size_t>(g.voxelCount()) * bpv);
+    const int nx = m_geometry.dims[0], ny = m_geometry.dims[1], nz = m_geometry.dims[2];
+    std::size_t o = 0;
+    for (int K = 0; K < g.dims[2]; ++K)
+        for (int J = 0; J < g.dims[1]; ++J)
+            for (int I = 0; I < g.dims[0]; ++I, ++o) {
+                const int i0 = I * factor, j0 = J * factor, k0 = K * factor;
+                const int i1 = std::min(i0 + factor, nx), j1 = std::min(j0 + factor, ny), k1 = std::min(k0 + factor, nz);
+                double sum = 0;
+                for (int k = k0; k < k1; ++k)
+                    for (int j = j0; j < j1; ++j)
+                        for (int i = i0; i < i1; ++i)
+                            sum += stored(i, j, k);
+                const double mean = sum / static_cast<double>((i1 - i0) * (j1 - j0) * (k1 - k0));
+                std::byte* dst = out.data() + o * bpv;
+                switch (m_type) {
+                case VoxelType::UInt8: { const auto v = static_cast<std::uint8_t>(std::lround(mean)); std::memcpy(dst, &v, bpv); break; }
+                case VoxelType::Int16: { const auto v = static_cast<std::int16_t>(std::lround(mean)); std::memcpy(dst, &v, bpv); break; }
+                case VoxelType::UInt16: { const auto v = static_cast<std::uint16_t>(std::lround(mean)); std::memcpy(dst, &v, bpv); break; }
+                case VoxelType::Float32: { const auto v = static_cast<float>(mean); std::memcpy(dst, &v, bpv); break; }
+                }
+            }
+    return createRaw(g, m_type, std::move(out), m_slope, m_intercept);
+}
+
+} // namespace mvx

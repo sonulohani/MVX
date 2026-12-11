@@ -80,6 +80,12 @@ public:
     [[nodiscard]] double minValue() const noexcept { return m_min; }
     [[nodiscard]] double maxValue() const noexcept { return m_max; }
 
+    /// Box-averaged copy with `factor` times fewer voxels along every axis (same voxel type, rescale and
+    /// frame). Spacing is multiplied by `factor`, dims become ceil(n / factor), and the origin is shifted so the
+    /// centres of full blocks stay where they were; a partial block at the far edge is averaged over the
+    /// voxels it has, so the box grows by at most factor-1 voxels there. factor 1 returns a copy.
+    [[nodiscard]] Result<std::shared_ptr<const ImageVolume>> downsampled(int factor) const;
+
     /// Mapping of normalised texture values to stored values for GPU uploads:
     /// `stored = texel * scale + offset` (integer types are normalised by their range).
     struct TextureEncoding {

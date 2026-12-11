@@ -19,6 +19,34 @@ bool near(const Vec3& a, const Vec3& b, double tol = 1e-9) { return length(a - b
 class TstImaging : public QObject {
     Q_OBJECT
 private slots:
+    void downsamplingBoxAveragesAndKeepsTheGeometryInPlace()
+    {
+        VolumeGeometry g;
+        g.dims = {5, 4, 3};
+        g.spacing = {1, 2, 3};
+        g.origin = {10, 20, 30};
+        std::vector<std::uint16_t> v(60);
+        for (std::size_t i = 0; i < v.size(); ++i)
+            v[i] = static_cast<std::uint16_t>(i);
+        auto vol = ImageVolume::create<std::uint16_t>(g, v);
+        QVERIFY(vol.ok());
+        auto ds = vol.value()->downsampled(2);
+        QVERIFY(ds.ok());
+        const auto& d = *ds.value();
+        QCOMPARE(d.geometry().dims[0], 3);
+        QCOMPARE(d.geometry().dims[1], 2);
+        QCOMPARE(d.geometry().dims[2], 2);
+        QVERIFY(near(d.geometry().spacing, {2, 4, 6}));
+        // new voxel 0 sits at the centre of the first 2x2x2 block: original index (0.5, 0.5, 0.5)
+        QVERIFY(near(d.geometry().voxelToPatient({0, 0, 0}), vol.value()->geometry().voxelToPatient({0.5, 0.5, 0.5})));
+        // mean of original indices i in {0,1}, j in {0,1}, k in {0,1}: 5*j + 20*k + i -> 0.5 + 5*0.5 + 20*0.5 = 13
+        QCOMPARE(d.stored(0, 0, 0), 13.0);
+        // the edge block along i has a single column (i = 4): 4 + 5*0.5 + 20*0.5 = 16.5 -> rounds to 17 (lround)
+        QCOMPARE(d.stored(2, 0, 0), 17.0);
+        QVERIFY(vol.value()->downsampled(0).ok() == false);
+        QCOMPARE(vol.value()->downsampled(1).value()->geometry().dims[0], 5);
+    }
+
     void lpsRasConversionIsAProperRotation()
     {
         const Vec3 p{10, 20, 30};
