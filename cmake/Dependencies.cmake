@@ -1,7 +1,7 @@
 # Dependency discovery. See docs/dependencies.md.
 
 set(MVX_QT_MIN_VERSION 6.12)
-set(MVX_ENTT_VERSION   3.16.0)
+set(MVX_ENTT_VERSION   4.0.0)
 
 set(_qt_components Core Gui GuiPrivate ShaderTools)
 if(MVX_BUILD_TESTS)
