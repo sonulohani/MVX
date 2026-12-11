@@ -1,0 +1,19 @@
+#pragma once
+#include <string_view>
+
+#define MVX_VERSION_MAJOR @PROJECT_VERSION_MAJOR@
+#define MVX_VERSION_MINOR @PROJECT_VERSION_MINOR@
+#define MVX_VERSION_PATCH @PROJECT_VERSION_PATCH@
+
+namespace mvx {
+
+struct Version {
+    int major;
+    int minor;
+    int patch;
+};
+
+/// Version of the MVX headers this translation unit was compiled against.
+inline constexpr Version headerVersion{MVX_VERSION_MAJOR, MVX_VERSION_MINOR, MVX_VERSION_PATCH};
+
+} // namespace mvx

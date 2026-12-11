@@ -1,0 +1,59 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "MVX_BUILD_TESTS": "ON",
+        "MVX_BUILD_EXAMPLES": "ON",
+        "MVX_FETCH_DEPENDENCIES": "ON",
+        "MVX_ENABLE_VALIDATION": "ON"
+      }
+    },
+    {
+      "name": "debug",
+      "displayName": "Debug (Ninja, shared)",
+      "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "release",
+      "displayName": "Release (Ninja, shared)",
+      "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "multi",
+      "displayName": "Ninja Multi-Config",
+      "inherits": "base",
+      "generator": "Ninja Multi-Config"
+    },
+    {
+      "name": "debug-static",
+      "displayName": "Debug static libraries",
+      "inherits": "debug",
+      "cacheVariables": { "BUILD_SHARED_LIBS": "OFF" }
+    },
+    {
+      "name": "ci-no-fetch",
+      "displayName": "Release, no dependency downloads (consume EnTT from CMAKE_PREFIX_PATH)",
+      "inherits": "release",
+      "cacheVariables": { "MVX_FETCH_DEPENDENCIES": "OFF" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "debug", "configurePreset": "debug" },
+    { "name": "release", "configurePreset": "release" },
+    { "name": "multi-debug", "configurePreset": "multi", "configuration": "Debug" },
+    { "name": "multi-release", "configurePreset": "multi", "configuration": "Release" }
+  ],
+  "testPresets": [
+    { "name": "debug", "configurePreset": "debug", "output": { "outputOnFailure": true } },
+    { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true } },
+    { "name": "cpu-only", "configurePreset": "debug", "filter": { "include": { "label": "cpu" } }, "output": { "outputOnFailure": true } }
+  ]
+}
