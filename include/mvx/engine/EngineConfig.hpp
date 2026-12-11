@@ -18,7 +18,10 @@ namespace mvx {
 
 /// Rendering policy chosen by the application.
 struct RenderConfig {
-    /// MSAA sample count. Only 1 is supported until the resolve path exists.
+    /// MSAA sample count (1, 2, 4, 8 or 16) that hosts such as the Qt Quick item use
+    /// when they create their render target. Applications that create an
+    /// OffscreenTarget pass the count to it themselves. Device support is checked
+    /// when the target is created.
     int sampleCount = 1;
     Vec4f clearColor{0.08f, 0.09f, 0.11f, 1.0f};
 };

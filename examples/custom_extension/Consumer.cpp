@@ -95,6 +95,7 @@ void LandmarkRenderer::prepare(const mvx::RenderScene& scene, mvx::FramePrepareC
         auto p = mvx::adopt(rhi->newGraphicsPipeline());
         p->setShaderStages({{QRhiShaderStage::Vertex, d->vs}, {QRhiShaderStage::Fragment, d->fs}});
         p->setVertexInputLayout({});
+        p->setSampleCount(ctx.sampleCount());
         p->setTopology(QRhiGraphicsPipeline::TriangleStrip);
         p->setCullMode(QRhiGraphicsPipeline::None);
         p->setDepthTest(true);

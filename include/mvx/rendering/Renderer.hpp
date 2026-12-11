@@ -47,10 +47,13 @@ struct RenderTargetInfo {
     QRhiTextureRenderTarget* clearTarget = nullptr;
     QRhiTextureRenderTarget* loadTarget = nullptr;
     QRhiRenderPassDescriptor* renderPassDescriptor = nullptr;
+    int sampleCount = 1;                              ///< MSAA samples of the render targets
+    QRhiTextureRenderTarget* resolveTarget = nullptr; ///< set when sampleCount > 1: resolves into `color`
 
     [[nodiscard]] static RenderTargetInfo fromOffscreen(const OffscreenTarget& t)
     {
-        return {t.size(), t.colorTexture(), t.clearTarget(), t.loadTarget(), t.renderPassDescriptor()};
+        return {t.size(),        t.colorTexture(),          t.clearTarget(), t.loadTarget(),
+                t.renderPassDescriptor(), t.sampleCount(), t.resolveTarget()};
     }
 };
 
@@ -66,9 +69,9 @@ class FramePrepareContext {
 public:
     FramePrepareContext(GraphicsContext& graphics, QRhiResourceUpdateBatch* updates, const RenderView& view,
                         GpuMeshCache& meshes, QRhiRenderPassDescriptor* rp, RenderQueueSet& queues,
-                        std::uint64_t frameIndex, Log log, FrameStats& stats)
+                        std::uint64_t frameIndex, Log log, FrameStats& stats, int sampleCount = 1)
         : m_graphics(graphics), m_updates(updates), m_view(view), m_meshes(meshes), m_rp(rp), m_queues(queues),
-          m_frameIndex(frameIndex), m_log(std::move(log)), m_stats(stats)
+          m_frameIndex(frameIndex), m_log(std::move(log)), m_stats(stats), m_sampleCount(sampleCount)
     {
     }
     [[nodiscard]] GraphicsContext& graphics() const noexcept { return m_graphics; }
@@ -78,6 +81,8 @@ public:
     [[nodiscard]] GpuMeshCache& meshes() const noexcept { return m_meshes; }
     /// Compatible with every render target the built-in passes use; create pipelines against it.
     [[nodiscard]] QRhiRenderPassDescriptor* renderPassDescriptor() const noexcept { return m_rp; }
+    /// MSAA sample count pipelines must use (QRhiGraphicsPipeline::setSampleCount).
+    [[nodiscard]] int sampleCount() const noexcept { return m_sampleCount; }
     [[nodiscard]] std::uint64_t frameIndex() const noexcept { return m_frameIndex; }
     [[nodiscard]] const Log& log() const noexcept { return m_log; }
 
@@ -101,6 +106,7 @@ private:
     Log m_log;
     FrameStats& m_stats;
     std::uint32_t m_currentRenderer = 0;
+    int m_sampleCount = 1;
 };
 
 /// Passed to IRenderer::render(); valid only inside a render pass.

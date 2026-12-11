@@ -44,7 +44,7 @@ Result<std::unique_ptr<Engine>> buildEngine(EngineBuilder& b)
 }
 
 /// Camera at (0,0,10) looking down -Z, a 4mm cube at the origin.
-bool setupRig(Rig& rig, EngineBuilder& builder, QSize size = QSize(128, 128))
+bool setupRig(Rig& rig, EngineBuilder& builder, QSize size = QSize(128, 128), int samples = 1)
 {
     auto e = buildEngine(builder);
     if (!e) {
@@ -52,7 +52,7 @@ bool setupRig(Rig& rig, EngineBuilder& builder, QSize size = QSize(128, 128))
         return false;
     }
     rig.engine = std::move(e).value();
-    auto t = OffscreenTarget::create(rig.engine->graphics(), size);
+    auto t = OffscreenTarget::create(rig.engine->graphics(), size, QRhiTexture::RGBA8, samples);
     if (!t)
         return false;
     rig.target = std::move(t).value();
@@ -138,7 +138,7 @@ private slots:
     void invalidConfigurationIsRejectedWithoutAGpu()
     {
         EngineConfig c;
-        c.rendering.sampleCount = 4;
+        c.rendering.sampleCount = 3;
         auto r = EngineBuilder{}.setConfig(c).build();
         QVERIFY(!r.ok());
         QCOMPARE(r.error().code, ErrorCode::InvalidConfiguration);
@@ -584,6 +584,77 @@ private slots:
         opts.readback = [&](QImage i) { empty = std::move(i); };
         QVERIFY(rig.engine->render(rig.scene, rig.camera, RenderTargetInfo::fromOffscreen(*rig.target), opts).ok());
         QCOMPARE(coveredPixels(empty), 0);
+        QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+    }
+
+    void multisampledTargetResolvesAcrossPasses()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        const bool has4 = probe->rhi()->supportedSampleCounts().contains(4);
+        probe.reset();
+        if (!has4)
+            QSKIP("4x MSAA is not supported by this device");
+
+        auto edgePixels = [](const QImage& img) { // pixels that are neither background nor the solid red
+            int n = 0;
+            for (int y = 0; y < img.height(); ++y)
+                for (int x = 0; x < img.width(); ++x) {
+                    const QColor c = img.pixelColor(x, y);
+                    if (!isBackground(c) && !(c.red() > 250 && c.green() < 5 && c.blue() < 5))
+                        ++n;
+                }
+            return n;
+        };
+        auto scene = [](Rig& rig) {
+            const Entity e = addCube(rig, "Cube", {}, {1, 0, 0, 1});
+            rig.scene.patchComponent<MaterialComponent>(e, [](MaterialComponent& m) { m.shading = ShadingModel::Unlit; });
+            rig.scene.setLocalTransform(e, Transform::fromTranslation({0, 0, 0}));
+            Transform t = rig.scene.getLocalTransform(e);
+            t.rotation = quatFromAxisAngle({0, 0, 1}, radians(30.0));
+            rig.scene.setLocalTransform(e, t);
+        };
+
+        QImage plain, msaa;
+        {
+            Rig rig;
+            EngineBuilder builder;
+            builder.addRenderer<MeshRenderer>();
+            QVERIFY(setupRig(rig, builder));
+            scene(rig);
+            QVERIFY(renderToImage(rig, plain).ok());
+        }
+        {
+            Rig rig;
+            EngineBuilder builder;
+            builder.addRenderer<MeshRenderer>();
+            QVERIFY(setupRig(rig, builder, QSize(128, 128), 4));
+            QCOMPARE(rig.target->sampleCount(), 4);
+            scene(rig);
+            // a transparent cube in the second (load) pass must still blend over the opaque one
+            const Entity glass = addCube(rig, "Glass", {}, {0, 1, 0, 1});
+            rig.scene.patchComponent<MaterialComponent>(glass, [](MaterialComponent& m) {
+                m.shading = ShadingModel::Unlit;
+                m.opacity = 0.5f;
+            });
+            rig.scene.setLocalTransform(glass, Transform::fromTranslation({0, 0, 3}));
+            auto stats = renderToImage(rig, msaa);
+            QVERIFY2(stats.ok(), stats.ok() ? "" : stats.error().message.c_str());
+            QCOMPARE(stats.value().drawCalls, 2u);
+            const QColor c = msaa.pixelColor(64, 64); // 50% green over red
+            QVERIFY(c.red() > 100 && c.red() < 160 && c.green() > 100 && c.green() < 160);
+            QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+        }
+        QVERIFY2(edgePixels(plain) < 8, "the non-MSAA render should have hard edges");
+
+        // the same opaque scene, MSAA: smoothed edges
+        Rig rig;
+        EngineBuilder builder;
+        builder.addRenderer<MeshRenderer>();
+        QVERIFY(setupRig(rig, builder, QSize(128, 128), 4));
+        scene(rig);
+        QImage smooth;
+        QVERIFY(renderToImage(rig, smooth).ok());
+        QVERIFY2(edgePixels(smooth) > 40, "MSAA should produce blended edge pixels");
         QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
     }
 };

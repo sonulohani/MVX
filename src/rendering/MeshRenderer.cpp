@@ -35,6 +35,7 @@ struct ObjectUbo {
 
 struct PipelineKey {
     bool wireframe, doubleSided, depthTest, depthWrite, blend;
+    int samples;
     QRhiRenderPassDescriptor* rp;
     friend bool operator==(const PipelineKey&, const PipelineKey&) = default;
 };
@@ -47,6 +48,7 @@ struct PipelineKeyHash {
         h = h * 31 + (k.depthTest ? 1 : 0);
         h = h * 31 + (k.depthWrite ? 1 : 0);
         h = h * 31 + (k.blend ? 1 : 0);
+        h = h * 31 + static_cast<std::size_t>(k.samples);
         return h;
     }
 };
@@ -110,6 +112,7 @@ struct MeshRenderer::Impl {
         layout.setAttributes({{0, 0, QRhiVertexInputAttribute::Float3, 0},
                               {0, 1, QRhiVertexInputAttribute::Float3, 3 * sizeof(float)}});
         p->setVertexInputLayout(layout);
+        p->setSampleCount(key.samples);
         p->setTopology(QRhiGraphicsPipeline::Triangles);
         p->setCullMode(key.doubleSided ? QRhiGraphicsPipeline::None : QRhiGraphicsPipeline::Back);
         p->setFrontFace(QRhiGraphicsPipeline::CCW);
@@ -237,7 +240,7 @@ void MeshRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
             continue;
         const bool blend = m->opacity < 1.0f;
         const PipelineKey key{m->wireframe, m->doubleSided, m->depthTest, m->depthWrite && !blend, blend,
-                              ctx.renderPassDescriptor()};
+                              ctx.sampleCount(), ctx.renderPassDescriptor()};
         QRhiGraphicsPipeline* pipeline = d->pipelineFor(gfx, key);
         if (!pipeline)
             continue;

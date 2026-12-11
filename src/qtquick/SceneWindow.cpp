@@ -106,7 +106,7 @@ private:
     {
         if (!m_engine || m_target)
             return;
-        auto target = OffscreenTarget::wrap(m_engine->graphics(), colorTexture());
+        auto target = OffscreenTarget::wrap(m_engine->graphics(), colorTexture(), m_engine->config().rendering.sampleCount);
         if (!target) {
             m_error = QString::fromStdString(target.error().message);
             m_dirty = true;

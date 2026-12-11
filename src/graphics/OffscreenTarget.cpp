@@ -11,7 +11,7 @@
 namespace mvx {
 
 Result<std::unique_ptr<OffscreenTarget>>
-OffscreenTarget::create(GraphicsContext& ctx, QSize size, QRhiTexture::Format format)
+OffscreenTarget::create(GraphicsContext& ctx, QSize size, QRhiTexture::Format format, int sampleCount)
 {
     if (size.isEmpty() || size.width() > ctx.capabilities().maxTextureSize ||
         size.height() > ctx.capabilities().maxTextureSize)
@@ -29,12 +29,13 @@ OffscreenTarget::create(GraphicsContext& ctx, QSize size, QRhiTexture::Format fo
     if (!t->m_color->create())
         return makeError(ErrorCode::ResourceCreationFailed, "offscreen colour texture creation failed");
     t->m_colorRaw = t->m_color.get();
-    if (auto r = t->createDepthAndTargets(ctx); !r)
+    if (auto r = t->createDepthAndTargets(ctx, sampleCount); !r)
         return r.error();
     return t;
 }
 
-Result<std::unique_ptr<OffscreenTarget>> OffscreenTarget::wrap(GraphicsContext& ctx, QRhiTexture* color)
+Result<std::unique_ptr<OffscreenTarget>> OffscreenTarget::wrap(GraphicsContext& ctx, QRhiTexture* color,
+                                                              int sampleCount)
 {
     if (!color)
         return makeError(ErrorCode::InvalidArgument, "null colour texture");
@@ -46,22 +47,35 @@ Result<std::unique_ptr<OffscreenTarget>> OffscreenTarget::wrap(GraphicsContext& 
     t->m_context = &ctx;
     t->m_size = color->pixelSize();
     t->m_colorRaw = color;
-    if (auto r = t->createDepthAndTargets(ctx); !r)
+    if (auto r = t->createDepthAndTargets(ctx, sampleCount); !r)
         return r.error();
     return t;
 }
 
-Result<void> OffscreenTarget::createDepthAndTargets(GraphicsContext& ctx)
+Result<void> OffscreenTarget::createDepthAndTargets(GraphicsContext& ctx, int sampleCount)
 {
     QRhi* rhi = ctx.rhi();
     const QSize size = m_size;
+    if (!rhi->supportedSampleCounts().contains(sampleCount))
+        return makeError(ErrorCode::Unsupported, "the device does not support this MSAA sample count");
+    m_samples = sampleCount;
+    const bool ms = sampleCount > 1;
     // A depth *texture* (not a renderbuffer): QRhi never stores renderbuffer contents,
     // and multi-pass graphs need depth to survive between passes.
-    m_depth = adopt(rhi->newTexture(QRhiTexture::D24S8, size, 1, QRhiTexture::RenderTarget));
+    m_depth = adopt(rhi->newTexture(QRhiTexture::D24S8, size, sampleCount, QRhiTexture::RenderTarget));
     if (!m_depth->create())
         return makeError(ErrorCode::ResourceCreationFailed, "offscreen depth buffer creation failed");
 
-    QRhiTextureRenderTargetDescription desc{QRhiColorAttachment(m_colorRaw)};
+    // Multisampled: passes draw into a multisampled texture that survives between
+    // passes; a final empty pass resolves it into the single-sampled colour image.
+    QRhiTexture* drawColor = m_colorRaw;
+    if (ms) {
+        m_msColor = adopt(rhi->newTexture(m_colorRaw->format(), size, sampleCount, QRhiTexture::RenderTarget));
+        if (!m_msColor->create())
+            return makeError(ErrorCode::ResourceCreationFailed, "multisampled colour texture creation failed");
+        drawColor = m_msColor.get();
+    }
+    QRhiTextureRenderTargetDescription desc{QRhiColorAttachment(drawColor)};
     desc.setDepthTexture(m_depth.get());
 
     m_clearRt = adopt(rhi->newTextureRenderTarget(desc));
@@ -77,7 +91,20 @@ Result<void> OffscreenTarget::createDepthAndTargets(GraphicsContext& ctx)
     if (!m_loadRt->create())
         return makeError(ErrorCode::ResourceCreationFailed, "offscreen (load) render target creation failed");
 
-    m_bytes = static_cast<std::int64_t>(size.width()) * size.height() * 4 * (m_color ? 2 : 1); // estimate
+    if (ms) {
+        QRhiColorAttachment att(m_msColor.get());
+        att.setResolveTexture(m_colorRaw);
+        QRhiTextureRenderTargetDescription rdesc{att};
+        rdesc.setDepthTexture(m_depth.get());
+        m_resolveRt = adopt(rhi->newTextureRenderTarget(
+            rdesc, QRhiTextureRenderTarget::PreserveColorContents | QRhiTextureRenderTarget::PreserveDepthStencilContents));
+        m_resolveRpDesc = adopt(m_resolveRt->newCompatibleRenderPassDescriptor());
+        m_resolveRt->setRenderPassDescriptor(m_resolveRpDesc.get());
+        if (!m_resolveRt->create())
+            return makeError(ErrorCode::ResourceCreationFailed, "MSAA resolve render target creation failed");
+    }
+
+    m_bytes = static_cast<std::int64_t>(size.width()) * size.height() * 4 * ((m_color ? 2 : 1) + (ms ? sampleCount : 0)); // estimate
     ctx.trackAllocation(m_bytes);
     return {};
 }

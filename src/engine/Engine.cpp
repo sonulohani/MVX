@@ -96,6 +96,8 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
         return makeError(ErrorCode::NotInitialized, "GPU resources were released; call restoreGpuResources()");
     if (!target.color || !target.clearTarget || !target.loadTarget || !target.renderPassDescriptor)
         return makeError(ErrorCode::InvalidArgument, "incomplete render target");
+    if (target.sampleCount > 1 && !target.resolveTarget)
+        return makeError(ErrorCode::InvalidArgument, "a multisampled render target needs a resolve target");
 
     auto viewResult = RenderView::fromSnapshot(*snapshot, camera, target.size.width(), target.size.height(),
                                                toMat4(m_graphics->clipSpaceCorrection()));
@@ -133,7 +135,7 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
     QRhi* rhi = m_graphics->rhi();
     QRhiResourceUpdateBatch* updates = rhi->nextResourceUpdateBatch();
     FramePrepareContext prep(*m_graphics, updates, view, *m_meshCache, target.renderPassDescriptor, m_queues,
-                             frameIndex, m_log, stats);
+                             frameIndex, m_log, stats, target.sampleCount);
     for (std::uint32_t index : m_renderers.drawOrder()) {
         prep.setCurrentRenderer(index);
         m_renderers.at(index)->prepare(m_renderScene, prep);
@@ -144,6 +146,13 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
     RenderPassContext passContext(*m_graphics, cb, view, target, m_renderers, m_queues, m_renderScene, frame, stats,
                                   m_compiled->viewColor(), m_compiled->viewDepth());
     executeRenderGraph(*m_compiled, passContext);
+
+    if (target.sampleCount > 1) {
+        // Resolve the multisampled image into the single-sampled colour texture.
+        const QColor unused = QColor::fromRgbF(0, 0, 0, 0);
+        cb->beginPass(target.resolveTarget, unused, {1.0f, 0});
+        cb->endPass();
+    }
 
     if (options.readback) {
         QRhiResourceUpdateBatch* rb = rhi->nextResourceUpdateBatch();
