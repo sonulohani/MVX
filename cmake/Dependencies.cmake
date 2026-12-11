@@ -3,7 +3,7 @@
 set(MVX_QT_MIN_VERSION 6.12)
 set(MVX_ENTT_VERSION   3.16.0)
 
-set(_qt_components Core Gui ShaderTools)
+set(_qt_components Core Gui GuiPrivate ShaderTools)
 if(MVX_BUILD_TESTS)
     list(APPEND _qt_components Test)
 endif()

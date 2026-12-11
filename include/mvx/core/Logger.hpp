@@ -13,7 +13,7 @@ enum class LogLevel { Debug, Info, Warning, Error };
 
 /// Application-supplied sink. Implementations must be thread-safe: MVX may log
 /// from the render-owning thread and from asset threads.
-class ILogger {
+class MVX_CORE_EXPORT ILogger {
 public:
     virtual ~ILogger() = default;
     virtual void log(LogLevel level, std::string_view category, std::string_view message) = 0;

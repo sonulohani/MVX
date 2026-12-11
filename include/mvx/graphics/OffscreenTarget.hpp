@@ -1,0 +1,57 @@
+#pragma once
+
+#include <functional>
+
+#include <QImage>
+#include <QSize>
+
+#include <mvx/core/Result.hpp>
+#include <mvx/graphics/Export.hpp>
+#include <mvx/graphics/GpuResources.hpp>
+
+namespace mvx {
+
+class GraphicsContext;
+
+/// Colour + depth/stencil offscreen render target with two compatible render
+/// targets: one that clears at pass begin and one that preserves contents.
+/// Owned resources; the colour texture can be sampled and read back.
+class MVX_GRAPHICS_EXPORT OffscreenTarget {
+public:
+    [[nodiscard]] static Result<std::unique_ptr<OffscreenTarget>>
+    create(GraphicsContext& context, QSize size,
+           QRhiTexture::Format colorFormat = QRhiTexture::RGBA8);
+
+    ~OffscreenTarget();
+    OffscreenTarget(const OffscreenTarget&) = delete;
+    OffscreenTarget& operator=(const OffscreenTarget&) = delete;
+
+    [[nodiscard]] QSize size() const noexcept { return m_size; }
+    [[nodiscard]] QRhiTexture* colorTexture() const noexcept { return m_color.get(); }
+    [[nodiscard]] QRhiRenderBuffer* depthStencil() const noexcept { return m_depth.get(); }
+    /// Render target whose passes clear (use for the first pass).
+    [[nodiscard]] QRhiTextureRenderTarget* clearTarget() const noexcept { return m_clearRt.get(); }
+    /// Render target whose passes preserve colour and depth (later passes).
+    [[nodiscard]] QRhiTextureRenderTarget* loadTarget() const noexcept { return m_loadRt.get(); }
+    /// Render pass descriptor valid for pipelines used with either target.
+    [[nodiscard]] QRhiRenderPassDescriptor* renderPassDescriptor() const noexcept { return m_rpDesc.get(); }
+
+    /// Queues a colour readback into `batch`. `done` is invoked from inside the
+    /// frame-completion path (for offscreen frames: during endOffscreenFrame).
+    void enqueueReadback(QRhiResourceUpdateBatch* batch, std::function<void(QImage)> done);
+
+private:
+    OffscreenTarget() = default;
+
+    GraphicsContext* m_context = nullptr;
+    QSize m_size;
+    RhiPtr<QRhiTexture> m_color;
+    RhiPtr<QRhiRenderBuffer> m_depth;
+    RhiPtr<QRhiRenderPassDescriptor> m_rpDesc;
+    RhiPtr<QRhiRenderPassDescriptor> m_loadRpDesc;
+    RhiPtr<QRhiTextureRenderTarget> m_clearRt;
+    RhiPtr<QRhiTextureRenderTarget> m_loadRt;
+    std::int64_t m_bytes = 0;
+};
+
+} // namespace mvx
