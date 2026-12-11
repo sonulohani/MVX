@@ -1,0 +1,10 @@
+mvx_add_module(QtQuick
+    SOURCES
+        OrbitCameraController.cpp MeshView.cpp Registration.cpp SceneWindow.cpp Session.cpp
+        # Headers with Q_OBJECT, so AUTOMOC finds them.
+        ${PROJECT_SOURCE_DIR}/include/mvx/qtquick/OrbitCameraController.hpp
+        ${PROJECT_SOURCE_DIR}/include/mvx/qtquick/MeshView.hpp
+        ${PROJECT_SOURCE_DIR}/include/mvx/qtquick/SceneWindow.hpp
+        ${PROJECT_SOURCE_DIR}/include/mvx/qtquick/Session.hpp
+    PUBLIC_LINK MVX::Engine Qt6::Quick Qt6::Qml)
+set_target_properties(mvx_qtquick PROPERTIES AUTOMOC ON)

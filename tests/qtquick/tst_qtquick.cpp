@@ -1,0 +1,236 @@
+// Copyright (c) 2026 Sonu Lohani <sonulohani@gmail.com>
+// SPDX-License-Identifier: MIT
+//
+// This file is part of MVX and is licensed under the MIT License.
+// See the LICENSE file in the project root for the full license text.
+
+#include <QtQml/QQmlComponent>
+#include <QtQml/QQmlEngine>
+#include <QtQuick/QQuickItem>
+#include <QtQuick/QQuickWindow>
+#include <QtTest>
+#include <QVulkanInstance>
+#include <rhi/qrhi_platform.h>
+#include <rhi/qrhi.h>
+
+#include <atomic>
+#include <cstring>
+
+#include <mvx/qtquick/MeshView.hpp>
+#include <mvx/qtquick/OrbitCameraController.hpp>
+#include <mvx/qtquick/Registration.hpp>
+#include <mvx/qtquick/SceneWindow.hpp>
+#include <mvx/qtquick/Session.hpp>
+
+using namespace mvx;
+using namespace mvx::qtquick;
+
+namespace {
+std::atomic<int> g_validationMessages{0};
+
+bool countingFilter(VkDebugReportFlagsEXT, VkDebugReportObjectTypeEXT, uint64_t, size_t, int32_t, const char*,
+                    const char* message)
+{
+    // Same known Qt 6.12 internal issue the graphics tests ignore.
+    if (message && std::strstr(message, "VUID-VkImageCreateInfo-initialLayout-12478"))
+        return false;
+    // Qt Quick's own swapchain image-acquire synchronisation (not MVX work).
+    if (message && std::strstr(message, "presentable VkImage"))
+        return false;
+    ++g_validationMessages;
+    return false;
+}
+
+void dump(const QImage& img, const char* name)
+{
+    if (qEnvironmentVariableIsSet("MVX_DUMP_DIR"))
+        img.save(qEnvironmentVariable("MVX_DUMP_DIR") + "/" + name);
+}
+
+bool isBackground(const QColor& c)
+{
+    return c.red() < 60 && c.green() < 60 && c.blue() < 60;
+}
+} // namespace
+
+class TstQtQuick : public QObject {
+    Q_OBJECT
+    QVulkanInstance m_instance;
+    bool m_vulkanOk = false;
+
+    // Shows `root` content in a window and waits for the first SceneWindow frame.
+    bool waitForFrames(SceneWindow* view, int count)
+    {
+        return QTest::qWaitFor([&] { return view->framesRendered() >= count; }, 15000);
+    }
+
+private slots:
+    void initTestCase()
+    {
+        QQuickWindow::setGraphicsApi(QSGRendererInterface::Vulkan);
+        m_instance.setExtensions(QRhiVulkanInitParams::preferredInstanceExtensions());
+        const auto layers = m_instance.supportedLayers();
+        for (const auto& l : layers)
+            if (l.name == "VK_LAYER_KHRONOS_validation") {
+                m_instance.setLayers({l.name});
+                m_instance.installDebugOutputFilter(&countingFilter);
+            }
+        m_vulkanOk = m_instance.create();
+        registerQmlTypes();
+    }
+
+    void sceneWindowRendersSessionContent()
+    {
+        if (!m_vulkanOk) {
+            if (qEnvironmentVariableIsSet("MVX_REQUIRE_GPU"))
+                QFAIL("no Vulkan instance");
+            QSKIP("no Vulkan instance");
+        }
+        g_validationMessages = 0;
+        QQuickWindow window;
+        window.setVulkanInstance(&m_instance);
+        window.setColor(Qt::black);
+        window.resize(256, 256);
+
+        Session session;
+        session.orbit()->frame({0, 0, 0}, 40);
+        MeshView box;
+        box.setSession(&session);
+        box.setSize({40, 40, 40});
+        box.setColor(QColor(255, 0, 0));
+
+        auto* view = new SceneWindow(window.contentItem());
+        view->setSize({256, 256});
+        view->setSession(&session);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        if (window.rendererInterface()->graphicsApi() != QSGRendererInterface::Vulkan)
+            QSKIP("Qt Quick did not select the Vulkan backend");
+        QVERIFY2(waitForFrames(view, 1), qPrintable(view->error()));
+        QVERIFY2(view->error().isEmpty(), qPrintable(view->error()));
+
+        auto centre = [&] {
+            const QImage img = window.grabWindow();
+            return img.pixelColor(img.width() / 2, img.height() / 2);
+        };
+        QTest::qWait(500);
+        if (qEnvironmentVariableIsSet("MVX_DUMP_DIR"))
+            window.grabWindow().save(qEnvironmentVariable("MVX_DUMP_DIR") + "/qtquick_first.png");
+        QTRY_VERIFY_WITH_TIMEOUT(centre().red() > 100 && centre().green() < 60, 10000); // lit red box
+
+        // A property change reaches the GPU.
+        box.setColor(QColor(0, 255, 0));
+        QTRY_VERIFY_WITH_TIMEOUT(centre().green() > 100 && centre().red() < 60, 10000);
+
+        // Hiding removes it.
+        box.setVisible(false);
+        QTRY_VERIFY_WITH_TIMEOUT(isBackground(centre()), 10000);
+        box.setVisible(true);
+
+        // Orbiting re-renders without error.
+        const int before = view->framesRendered();
+        session.orbit()->orbitBy(40, 10);
+        QTRY_VERIFY_WITH_TIMEOUT(view->framesRendered() > before, 10000);
+        QVERIFY(view->error().isEmpty());
+
+        // Mouse input reaches the controller.
+        const double az = session.orbit()->azimuth();
+        QTest::mousePress(&window, Qt::LeftButton, {}, QPoint(100, 100));
+        QTest::mouseMove(&window, QPoint(140, 100));
+        QTest::mouseRelease(&window, Qt::LeftButton, {}, QPoint(140, 100));
+        QVERIFY(session.orbit()->azimuth() != az);
+        const double distance = session.orbit()->distance();
+        QWheelEvent wheel(QPointF(100, 100), QPointF(100, 100), {}, QPoint(0, 120), Qt::NoButton, {}, Qt::NoScrollPhase,
+                          false);
+        QCoreApplication::sendEvent(&window, &wheel);
+        QVERIFY(session.orbit()->distance() < distance);
+
+        QCOMPARE(g_validationMessages.load(), 0);
+    }
+
+    void twoViewsShareOneSession()
+    {
+        if (!m_vulkanOk)
+            QSKIP("no Vulkan instance");
+        g_validationMessages = 0;
+        QQuickWindow window;
+        window.setVulkanInstance(&m_instance);
+        window.setColor(Qt::black);
+        window.resize(400, 200);
+        Session session;
+        session.orbit()->frame({0, 0, 0}, 40);
+        MeshView ball;
+        ball.setSession(&session);
+        ball.setShape(MeshView::Shape::Sphere);
+        ball.setSize({50, 50, 50});
+        ball.setColor(QColor(255, 255, 0));
+        QList<SceneWindow*> views;
+        for (int i = 0; i < 2; ++i) {
+            auto* v = new SceneWindow(window.contentItem());
+            v->setPosition({i * 200.0, 0});
+            v->setSize({200, 200});
+            v->setSession(&session);
+            views << v;
+        }
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QVERIFY2(waitForFrames(views[0], 1) && waitForFrames(views[1], 1), "views did not render");
+        QTest::qWait(500);
+        dump(window.grabWindow(), "qtquick_two.png");
+        QTRY_VERIFY_WITH_TIMEOUT(
+            [&] {
+                const QImage img = window.grabWindow();
+                const qreal dpr = img.devicePixelRatio() > 0 ? img.width() / 400.0 : 1.0;
+                return img.pixelColor(int(100 * dpr), int(100 * dpr)).red() > 100 &&
+                       img.pixelColor(int(300 * dpr), int(100 * dpr)).red() > 100;
+            }(),
+            10000);
+        QCOMPARE(g_validationMessages.load(), 0);
+    }
+
+    void qmlDeclaresTheScene()
+    {
+        if (!m_vulkanOk)
+            QSKIP("no Vulkan instance");
+        g_validationMessages = 0;
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import MVX.QtQuick 1.0
+            Window {
+                id: win
+                width: 200; height: 200; color: "black"
+                property alias view: view
+                Session { id: session }
+                MeshView { session: session; shape: MeshView.Sphere; size: Qt.vector3d(60, 60, 60); color: "blue" }
+                SceneWindow { id: view; anchors.fill: parent; session: session
+                    Component.onCompleted: session.orbit.frame(Qt.vector3d(0, 0, 0), 30) }
+            }
+        )", QUrl("qrc:/test.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto* window = qobject_cast<QQuickWindow*>(root.get());
+        QVERIFY(window);
+        window->setVulkanInstance(&m_instance);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto* view = root->property("view").value<SceneWindow*>();
+        QVERIFY(view);
+        QVERIFY2(waitForFrames(view, 1), qPrintable(view->error()));
+        QTest::qWait(500);
+        dump(window->grabWindow(), "qtquick_qml.png");
+        QTRY_VERIFY_WITH_TIMEOUT(
+            [&] {
+                const QImage img = window->grabWindow();
+                const QColor c = img.pixelColor(img.width() / 2, img.height() / 2);
+                return c.blue() > 100 && c.red() < 60;
+            }(),
+            10000);
+        QCOMPARE(g_validationMessages.load(), 0);
+    }
+};
+
+QTEST_MAIN(TstQtQuick)
+#include "tst_qtquick.moc"

@@ -22,9 +22,9 @@ option(MVX_FETCH_DEPENDENCIES
 option(MVX_INSTALL           "Generate install/export rules"
        ${PROJECT_IS_TOP_LEVEL})
 
-# Reserved for later phases; accepted so presets stay stable, but they do not
-# build anything yet.
-option(MVX_BUILD_QTQUICK     "Build MVX::QtQuick (not implemented yet)" OFF)
+# MVX_BUILD_QTQUICK is optional. The others are reserved for later phases;
+# they are accepted so presets stay stable but do not build anything yet.
+option(MVX_BUILD_QTQUICK     "Build MVX::QtQuick (QQuickRhiItem integration; needs Qt Quick)" OFF)
 option(MVX_BUILD_VOLUME      "Build MVX::Volume (not implemented yet)"  OFF)
 option(MVX_BUILD_IMAGING     "Build MVX::Imaging (not implemented yet)" OFF)
 option(MVX_BUILD_PICKING     "Build MVX::Picking (not implemented yet)" OFF)
@@ -33,7 +33,7 @@ option(MVX_ENABLE_NATIVE_VULKAN_INTEROP "Native Vulkan interop (not implemented 
 option(MVX_ENABLE_DICOM      "DICOM adapter (not implemented yet)"      OFF)
 option(MVX_ENABLE_NIFTI      "NIfTI adapter (not implemented yet)"      OFF)
 
-foreach(_opt QTQUICK VOLUME IMAGING PICKING MEDICAL)
+foreach(_opt VOLUME IMAGING PICKING MEDICAL)
     if(MVX_BUILD_${_opt})
         message(FATAL_ERROR "MVX_BUILD_${_opt} is not implemented yet (see docs/implementation_roadmap.md)")
     endif()

@@ -1,7 +1,7 @@
 @PACKAGE_INIT@
 
 include(CMakeFindDependencyMacro)
-find_dependency(Qt6 @MVX_QT_MIN_VERSION@ COMPONENTS Core Gui GuiPrivate ShaderTools)
+find_dependency(Qt6 @MVX_QT_MIN_VERSION@ COMPONENTS Core Gui GuiPrivate ShaderTools @MVX_EXTRA_QT_COMPONENTS@)
 find_dependency(EnTT @MVX_ENTT_VERSION@ CONFIG)
 
 include("${CMAKE_CURRENT_LIST_DIR}/MVXTargets.cmake")

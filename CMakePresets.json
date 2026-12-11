@@ -10,6 +10,7 @@
       "cacheVariables": {
         "MVX_BUILD_TESTS": "ON",
         "MVX_BUILD_EXAMPLES": "ON",
+        "MVX_BUILD_QTQUICK": "ON",
         "MVX_FETCH_DEPENDENCIES": "ON",
         "MVX_ENABLE_VALIDATION": "ON"
       }

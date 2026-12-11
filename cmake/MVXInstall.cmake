@@ -31,6 +31,10 @@ install(DIRECTORY "${CMAKE_BINARY_DIR}/generated/mvx" DESTINATION ${CMAKE_INSTAL
 
 install(EXPORT MVXTargets NAMESPACE MVX:: DESTINATION ${MVX_INSTALL_CMAKEDIR})
 
+set(MVX_EXTRA_QT_COMPONENTS "")
+if("QtQuick" IN_LIST MVX_ALL_MODULES)
+    set(MVX_EXTRA_QT_COMPONENTS Qml Quick)
+endif()
 string(REPLACE ";" " " MVX_MODULE_LIST_STR "${MVX_ALL_MODULES}")
 configure_package_config_file(
     "${PROJECT_SOURCE_DIR}/cmake/MVXConfig.cmake.in"

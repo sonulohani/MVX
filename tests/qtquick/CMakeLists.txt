@@ -1,0 +1,2 @@
+mvx_add_test(tst_qtquick_session SOURCES tst_session.cpp LINK MVX::QtQuick)
+mvx_add_test(tst_qtquick GPU SOURCES tst_qtquick.cpp LINK MVX::QtQuick)
