@@ -1,0 +1,20 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(Qt6 @MVX_QT_MIN_VERSION@ COMPONENTS Core Gui GuiPrivate ShaderTools)
+find_dependency(EnTT @MVX_ENTT_VERSION@ CONFIG)
+
+include("${CMAKE_CURRENT_LIST_DIR}/MVXTargets.cmake")
+
+set(_mvx_modules @MVX_MODULE_LIST_STR@)
+foreach(_c IN LISTS MVX_FIND_COMPONENTS)
+    if(_c IN_LIST _mvx_modules)
+        set(MVX_${_c}_FOUND TRUE)
+    else()
+        set(MVX_${_c}_FOUND FALSE)
+        set(MVX_NOT_FOUND_MESSAGE "MVX component '${_c}' is not part of this installation (have: ${_mvx_modules})")
+    endif()
+endforeach()
+unset(_mvx_modules)
+
+check_required_components(MVX)
