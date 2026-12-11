@@ -3,9 +3,9 @@
 The specification lists eleven modules. Several are not independently useful
 yet, so the first iteration keeps the *logical* separation (directories,
 namespaces, CMake targets) but only builds the modules the vertical slice needs.
-`QtQuick` is built optionally (`MVX_BUILD_QTQUICK`). `Imaging`, `Volume`, `Picking` and `Medical` are added in later
-phases ([roadmap](implementation_roadmap.md)); no empty placeholder libraries
-are created.
+`QtQuick` is built optionally (`MVX_BUILD_QTQUICK`). `Imaging`, `Volume` and `Medical` are built by default
+(`MVX_BUILD_IMAGING`, `MVX_BUILD_VOLUME`, `MVX_BUILD_MEDICAL`); `Picking` is a later phase
+([roadmap](implementation_roadmap.md)) and no empty placeholder library is created for it.
 
 ```mermaid
 flowchart BT
@@ -15,10 +15,10 @@ flowchart BT
     Graphics["MVX::Graphics<br/>QRhi context, GPU resources"]
     Rendering["MVX::Rendering<br/>extraction, renderers, render graph"]
     Engine["MVX::Engine<br/>builder, config, orchestration"]
-    Imaging["MVX::Imaging (planned)"]
-    Volume["MVX::Volume (planned)"]
+    Imaging["MVX::Imaging"]
+    Volume["MVX::Volume"]
     Picking["MVX::Picking (planned)"]
-    Medical["MVX::Medical (planned)"]
+    Medical["MVX::Medical"]
     QtQuick["MVX::QtQuick (optional)"]
 
     Geometry --> Core
@@ -32,8 +32,7 @@ flowchart BT
     Volume --> Rendering
     Volume --> Imaging
     Picking --> Rendering
-    Medical --> Volume
-    Medical --> Picking
+    Medical --> Imaging
     QtQuick --> Engine
 ```
 
@@ -45,6 +44,9 @@ flowchart BT
 | `MVX::Graphics` | Core | Qt6::Gui, Qt6::GuiPrivate, Vulkan headers |
 | `MVX::Rendering` | Scene, Geometry, Graphics | Qt6::ShaderTools (build time, `qsb`) |
 | `MVX::Engine` | Rendering | – |
+| `MVX::Imaging` | Core | – |
+| `MVX::Volume` | Rendering, Imaging | Qt6::ShaderTools (build time) |
+| `MVX::Medical` | Imaging | – |
 
 Notes:
 

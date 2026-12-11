@@ -1,6 +1,9 @@
 add_subdirectory(custom_extension)   # library always; the program only with MVX_BUILD_EXAMPLES
 if(MVX_BUILD_EXAMPLES)
     add_subdirectory(triangle)
+    if(MVX_BUILD_VOLUME AND MVX_BUILD_MEDICAL)
+        add_subdirectory(volume_viewer)
+    endif()
     if(MVX_BUILD_QTQUICK)
         add_subdirectory(qtquick_viewer)
     endif()

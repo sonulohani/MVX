@@ -31,13 +31,13 @@ flowchart LR
 * **LPS** (DICOM): +x → patient Left, +y → Posterior, +z → Superior.
   **RAS** (NIfTI/Slicer): +x → Right, +y → Anterior, +z → Superior.
   LPS↔RAS is `diag(−1, −1, 1)`; it is a *proper* rotation (det +1, a 180° turn
-  about Z), so it never flips handedness. `Imaging`/`Medical` (Phase 6) will
-  expose `convert(Vec3, from, to)`.
+  about Z), so it never flips handedness. `MVX::Imaging` exposes
+  `convert(Vec3, from, to)` and `frameConversion()`.
 * Voxel indices are never patient coordinates: `patient = origin + D·diag(spacing)·ijk`
   where `D` is the 3×3 direction-cosine matrix.
 * Large patient coordinates in `float` lose precision; the camera-relative
   rebasing step (double world → float camera space) is applied at extraction.
 
-The coordinate-conversion utilities for LPS/RAS and voxel→patient are part of
-Phase 6 and are therefore not present in the code yet; the math kit they build
-on is.
+The LPS/RAS and voxel→patient utilities live in `MVX::Imaging` (`CoordinateSystem.hpp`,
+`VolumeGeometry.hpp`, tested in `tests/imaging`); see
+[medical_imaging_and_volume.md](medical_imaging_and_volume.md).
