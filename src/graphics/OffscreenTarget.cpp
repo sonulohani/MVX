@@ -62,7 +62,7 @@ Result<void> OffscreenTarget::createDepthAndTargets(GraphicsContext& ctx, int sa
     const bool ms = sampleCount > 1;
     // A depth *texture* (not a renderbuffer): QRhi never stores renderbuffer contents,
     // and multi-pass graphs need depth to survive between passes.
-    m_depth = adopt(rhi->newTexture(QRhiTexture::D24S8, size, sampleCount, QRhiTexture::RenderTarget));
+    m_depth = adopt(rhi->newTexture(QRhiTexture::D32F, size, sampleCount, QRhiTexture::RenderTarget));
     if (!m_depth->create())
         return makeError(ErrorCode::ResourceCreationFailed, "offscreen depth buffer creation failed");
 

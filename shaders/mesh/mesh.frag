@@ -17,6 +17,16 @@ layout(location = 1) out vec4 coverage;
 layout(location = 0) out vec4 fragColor;
 #endif
 
+#ifdef MVX_PEEL
+// Depth peeling layer: premultiplied colour; fragments at or behind the opaque depth and
+// (for layers after the first) at or in front of the previous layer's depth are rejected.
+layout(binding = 2) uniform sampler2D prevDepthTex;
+layout(binding = 3) uniform sampler2D opaqueDepthTex;
+layout(std140, binding = 4) uniform PeelData {
+    vec4 peel;  // x: 1 when a previous layer exists
+} peelData;
+#endif
+
 layout(std140, binding = 0) uniform ViewData {
     mat4 viewProj;
     vec4 lightDir;
@@ -74,7 +84,14 @@ void main()
         if (dot(view.clip[i].xyz, vWorldPos) + view.clip[i].w < 0.0)
             discard;
     vec4 c = shadeColor();
-#ifdef MVX_OIT
+#ifdef MVX_PEEL
+    ivec2 px = ivec2(gl_FragCoord.xy);
+    if (gl_FragCoord.z >= texelFetch(opaqueDepthTex, px, 0).r)
+        discard;
+    if (peelData.peel.x > 0.5 && gl_FragCoord.z <= texelFetch(prevDepthTex, px, 0).r + 2e-7)
+        discard;
+    fragColor = vec4(c.rgb * c.a, c.a);
+#elif defined(MVX_OIT)
     float a = c.a;
     float z = length(view.eyePos.xyz - vWorldPos);           // mm
     float w = a * clamp(0.03 / (1e-5 + pow(z / 200.0, 4.0)), 1e-2, 3e3);

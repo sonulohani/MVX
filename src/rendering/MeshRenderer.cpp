@@ -10,7 +10,11 @@
 #include <cstring>
 #include <unordered_map>
 
+#include <map>
+#include <tuple>
+
 #include <mvx/graphics/ShaderLoader.hpp>
+#include <mvx/rendering/PeelTargets.hpp>
 
 namespace mvx {
 
@@ -36,6 +40,7 @@ struct ObjectUbo {
 struct PipelineKey {
     bool wireframe, doubleSided, depthTest, depthWrite, blend;
     bool oit;
+    bool peel;
     int samples;
     QRhiRenderPassDescriptor* rp;
     friend bool operator==(const PipelineKey&, const PipelineKey&) = default;
@@ -51,6 +56,7 @@ struct PipelineKeyHash {
         h = h * 31 + (k.blend ? 1 : 0);
         h = h * 31 + static_cast<std::size_t>(k.samples);
         h = h * 31 + (k.oit ? 1 : 0);
+        h = h * 31 + (k.peel ? 1 : 0);
         return h;
     }
 };
@@ -73,7 +79,7 @@ struct Draw {
 } // namespace
 
 struct MeshRenderer::Impl {
-    QShader vs, fs, fsOit;
+    QShader vs, fs, fsOit, fsPeel;
     RhiPtr<QRhiBuffer> viewUbo;
     RhiPtr<QRhiBuffer> objectUbo;
     RhiPtr<QRhiShaderResourceBindings> srb;
@@ -82,6 +88,11 @@ struct MeshRenderer::Impl {
     std::unordered_map<PipelineKey, RhiPtr<QRhiGraphicsPipeline>, PipelineKeyHash> pipelines;
     std::unordered_map<const QRhiGraphicsPipeline*, std::uint32_t> pipelineIndex;
     std::vector<Draw> draws;
+    // depth peeling: bindings with the extra depth inputs, one per (previous depth, flag buffer)
+    RhiPtr<QRhiSampler> peelSampler;
+    RhiPtr<QRhiBuffer> peelFlagFirst, peelFlagNext;
+    std::map<std::tuple<const void*, const void*, const void*>, RhiPtr<QRhiShaderResourceBindings>> peelSrbs;
+    const PeelTargets* peelOwner = nullptr;
     bool wireframeWarned = false;
     bool ready = false;
 
@@ -99,16 +110,54 @@ struct MeshRenderer::Impl {
              QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(
                  1, QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage,
                  objectUbo.get(), sizeof(ObjectUbo))});
+        peelSrbs.clear(); // they reference the old object buffer
         return srb->create(); // re-create in place: existing pipelines stay layout-compatible
     }
 
-    QRhiGraphicsPipeline* pipelineFor(GraphicsContext& gfx, const PipelineKey& key)
+    /// Bindings for peel layer `layer` (0 = nearest): the shared uniforms plus the previous layer's
+    /// depth (ignored by the shader for layer 0), the opaque depth and the "has previous layer" flag.
+    QRhiShaderResourceBindings* peelSrb(GraphicsContext& gfx, PeelTargets* peel, int layer)
+    {
+        QRhi* rhi = gfx.rhi();
+        if (peelOwner != peel) {
+            peelSrbs.clear();
+            peelOwner = peel;
+        }
+        if (!peelSampler) {
+            peelSampler = adopt(rhi->newSampler(QRhiSampler::Nearest, QRhiSampler::Nearest, QRhiSampler::None,
+                                                QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));
+            peelSampler->create();
+            peelFlagFirst = adopt(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, 16));
+            peelFlagNext = adopt(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, 16));
+            if (!peelFlagFirst->create() || !peelFlagNext->create())
+                return nullptr;
+        }
+        QRhiTexture* prev = layer == 0 ? peel->depthTexture(1) : peel->depthTexture((layer - 1) & 1);
+        QRhiBuffer* flag = layer == 0 ? peelFlagFirst.get() : peelFlagNext.get();
+        const auto key = std::make_tuple<const void*, const void*, const void*>(prev, peel->opaqueDepth(), flag);
+        if (auto it = peelSrbs.find(key); it != peelSrbs.end())
+            return it->second.get();
+        auto s = adopt(rhi->newShaderResourceBindings());
+        const auto frag = QRhiShaderResourceBinding::FragmentStage;
+        s->setBindings({QRhiShaderResourceBinding::uniformBuffer(
+                            0, QRhiShaderResourceBinding::VertexStage | frag, viewUbo.get()),
+                        QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(
+                            1, QRhiShaderResourceBinding::VertexStage | frag, objectUbo.get(), sizeof(ObjectUbo)),
+                        QRhiShaderResourceBinding::sampledTexture(2, frag, prev, peelSampler.get()),
+                        QRhiShaderResourceBinding::sampledTexture(3, frag, peel->opaqueDepth(), peelSampler.get()),
+                        QRhiShaderResourceBinding::uniformBuffer(4, frag, flag)});
+        if (!s->create())
+            return nullptr;
+        return peelSrbs.emplace(key, std::move(s)).first->second.get();
+    }
+
+    QRhiGraphicsPipeline* pipelineFor(GraphicsContext& gfx, const PipelineKey& key, QRhiShaderResourceBindings* layoutSrb)
     {
         if (auto it = pipelines.find(key); it != pipelines.end())
             return it->second.get();
         QRhi* rhi = gfx.rhi();
         auto p = adopt(rhi->newGraphicsPipeline());
-        p->setShaderStages({{QRhiShaderStage::Vertex, vs}, {QRhiShaderStage::Fragment, key.oit ? fsOit : fs}});
+        p->setShaderStages({{QRhiShaderStage::Vertex, vs}, {QRhiShaderStage::Fragment, key.peel ? fsPeel : key.oit ? fsOit : fs}});
         QRhiVertexInputLayout layout;
         layout.setBindings({{6 * sizeof(float)}});
         layout.setAttributes({{0, 0, QRhiVertexInputAttribute::Float3, 0},
@@ -129,7 +178,9 @@ struct MeshRenderer::Impl {
         p->setDepthTest(key.depthTest);
         p->setDepthWrite(key.depthWrite);
         p->setDepthOp(QRhiGraphicsPipeline::Less);
-        if (key.oit) {
+        if (key.peel) {
+            // one fragment per pixel per layer: no blending, depth is written for the next layer
+        } else if (key.oit) {
             // accumulation: additive; coverage: c' = a + c * (1 - a) (cleared to 0)
             QRhiGraphicsPipeline::TargetBlend accum, coverage;
             accum.enable = true;
@@ -148,7 +199,7 @@ struct MeshRenderer::Impl {
             blend.dstAlpha = QRhiGraphicsPipeline::OneMinusSrcAlpha;
             p->setTargetBlends({blend});
         }
-        p->setShaderResourceBindings(srb.get());
+        p->setShaderResourceBindings(layoutSrb);
         p->setRenderPassDescriptor(key.rp);
         if (!p->create()) {
             gfx.log().error("MeshRenderer: graphics pipeline creation failed");
@@ -169,13 +220,15 @@ void MeshRenderer::initialize(GraphicsContext& gfx)
     auto vs = loadShader(":/mvx/shaders/mesh.vert.qsb");
     auto fs = loadShader(":/mvx/shaders/mesh.frag.qsb");
     auto fsOit = loadShader(":/mvx/shaders/mesh_oit.frag.qsb");
-    if (!vs || !fs || !fsOit) {
+    auto fsPeel = loadShader(":/mvx/shaders/mesh_peel.frag.qsb");
+    if (!vs || !fs || !fsOit || !fsPeel) {
         gfx.log().error("MeshRenderer: built-in shaders are missing from the build");
         return;
     }
     d->vs = vs.value();
     d->fs = fs.value();
     d->fsOit = fsOit.value();
+    d->fsPeel = fsPeel.value();
 
     QRhi* rhi = gfx.rhi();
     const int align = rhi->ubufAlignment();
@@ -192,6 +245,11 @@ void MeshRenderer::releaseResources(GraphicsContext&)
 {
     d->pipelines.clear();
     d->pipelineIndex.clear();
+    d->peelSrbs.clear();
+    d->peelOwner = nullptr;
+    d->peelSampler.reset();
+    d->peelFlagFirst.reset();
+    d->peelFlagNext.reset();
     d->srb.reset();
     d->viewUbo.reset();
     d->objectUbo.reset();
@@ -228,6 +286,11 @@ void MeshRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
     }
 
     QRhiResourceUpdateBatch* up = ctx.updates();
+    if (ctx.peelTargets() && d->peelSrb(gfx, ctx.peelTargets(), 0)) { // also creates the flag buffers
+        const float first[4] = {0, 0, 0, 0}, next[4] = {1, 0, 0, 0};
+        up->updateDynamicBuffer(d->peelFlagFirst.get(), 0, sizeof(first), first);
+        up->updateDynamicBuffer(d->peelFlagNext.get(), 0, sizeof(next), next);
+    }
     ViewUbo vu{};
     std::memcpy(vu.viewProj, view.viewProjection.m.data(), sizeof(vu.viewProj));
     vu.lightDir[0] = view.lighting.directionToLight.x;
@@ -253,11 +316,17 @@ void MeshRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
         if (!gm)
             continue;
         const bool blend = m->opacity < 1.0f;
-        QRhiRenderPassDescriptor* oitRp = blend ? ctx.oitRenderPassDescriptor() : nullptr;
+        PeelTargets* peelTargets = blend ? ctx.peelTargets() : nullptr;
+        const bool peel = peelTargets != nullptr;
+        QRhiRenderPassDescriptor* oitRp = (blend && !peel) ? ctx.oitRenderPassDescriptor() : nullptr;
         const bool oit = oitRp != nullptr;
-        const PipelineKey key{m->wireframe, m->doubleSided, m->depthTest, m->depthWrite && !blend, blend, oit,
-                              oit ? 1 : ctx.sampleCount(), oit ? oitRp : ctx.renderPassDescriptor()};
-        QRhiGraphicsPipeline* pipeline = d->pipelineFor(gfx, key);
+        QRhiRenderPassDescriptor* rp = peel ? peelTargets->renderPassDescriptor()
+                                            : oit ? oitRp : ctx.renderPassDescriptor();
+        const PipelineKey key{m->wireframe, m->doubleSided, peel ? true : m->depthTest,
+                              peel ? true : (m->depthWrite && !blend), blend, oit, peel,
+                              (oit || peel) ? 1 : ctx.sampleCount(), rp};
+        QRhiShaderResourceBindings* layoutSrb = peel ? d->peelSrb(gfx, peelTargets, 0) : d->srb.get();
+        QRhiGraphicsPipeline* pipeline = layoutSrb ? d->pipelineFor(gfx, key, layoutSrb) : nullptr;
         if (!pipeline)
             continue;
 
@@ -282,7 +351,10 @@ void MeshRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
 
         const double depth = view.normalizedDepth({m->worldDouble.at(0, 3), m->worldDouble.at(1, 3), m->worldDouble.at(2, 3)});
         const std::uint32_t layer = m->layerMask ? static_cast<std::uint32_t>(std::countr_zero(m->layerMask)) : 0u;
-        if (oit)
+        if (peel)
+            ctx.submit(categories::Peeled, sortkey::opaque(layer, m->priority, d->pipelineIndex[pipeline], 0, 0.0),
+                       drawIndex);
+        else if (oit)
             ctx.submit(categories::OitTransparent, sortkey::opaque(layer, m->priority, d->pipelineIndex[pipeline], 0, 0.0),
                        drawIndex);
         else if (blend)
@@ -304,7 +376,10 @@ void MeshRenderer::render(RenderContext& ctx, const RenderQueue& queue)
             bound = draw.pipeline;
         }
         const QRhiCommandBuffer::DynamicOffset dyn{1, draw.dynamicOffset};
-        cb->setShaderResources(d->srb.get(), 1, &dyn);
+        QRhiShaderResourceBindings* srb = d->srb.get();
+        if (ctx.peel() && ctx.peelLayer() >= 0)
+            srb = d->peelSrb(ctx.graphics(), ctx.peel(), ctx.peelLayer());
+        cb->setShaderResources(srb, 1, &dyn);
         const QRhiCommandBuffer::VertexInput vin(draw.mesh->vertexBuffer.get(), 0);
         cb->setVertexInput(0, 1, &vin, draw.mesh->indexBuffer.get(), 0, QRhiCommandBuffer::IndexUInt32);
         cb->drawIndexed(draw.mesh->indexCount);

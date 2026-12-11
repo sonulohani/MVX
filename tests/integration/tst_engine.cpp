@@ -32,11 +32,13 @@ struct Rig {
 };
 
 TransparencyMode gTransparency = TransparencyMode::Sorted;
+int gPeelLayers = 4;
 
 mvx::EngineConfig testConfig()
 {
     EngineConfig c;
     c.rendering.transparency = gTransparency;
+    c.rendering.depthPeelLayers = gPeelLayers;
     c.graphics = test::testGraphicsConfig();
     return c;
 }
@@ -775,6 +777,106 @@ private slots:
         QVERIFY(renderToImage(rig, img).ok());
         c = img.pixelColor(64, 64);
         QVERIFY2(near(c, 0, 0, 1), qPrintable(c.name()));
+        QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+    }
+
+    void depthPeelingMatchesSortedBlendingAndIsLayerLimited()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        struct Reset {
+            ~Reset()
+            {
+                gTransparency = TransparencyMode::Sorted;
+                gPeelLayers = 4;
+            }
+        } reset;
+
+        // Three non-intersecting translucent unlit cubes behind each other plus an opaque wall.
+        auto build = [](Rig& rig) {
+            auto cube = [&](const char* name, Vec4f color, float opacity, double z) {
+                const Entity e = addCube(rig, name, {}, color);
+                rig.scene.patchComponent<MaterialComponent>(e, [&](MaterialComponent& m) {
+                    m.shading = ShadingModel::Unlit;
+                    m.opacity = opacity;
+                });
+                rig.scene.setLocalTransform(e, Transform::fromTranslation({0, 0, z}));
+            };
+            cube("Wall", {0, 0, 1, 1}, 1.0f, -12);
+            cube("Far", {0, 1, 0, 1}, 0.5f, -5);
+            cube("Mid", {1, 1, 0, 1}, 0.4f, 0);
+            cube("Near", {1, 0, 0, 1}, 0.5f, 5);
+        };
+        auto centre = [](Rig& rig, QImage& img) {
+            QVERIFY(renderToImage(rig, img).ok());
+            QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+        };
+
+        QImage sorted, peeled, twoLayers;
+        {
+            Rig rig;
+            EngineBuilder builder;
+            builder.addRenderer<MeshRenderer>();
+            QVERIFY(setupRig(rig, builder));
+            build(rig);
+            centre(rig, sorted);
+        }
+        {
+            gTransparency = TransparencyMode::DepthPeeling;
+            gPeelLayers = 4;
+            Rig rig;
+            EngineBuilder builder;
+            builder.addRenderer<MeshRenderer>();
+            QVERIFY(setupRig(rig, builder));
+            build(rig);
+            QImage img;
+            auto stats = renderToImage(rig, img);
+            QVERIFY2(stats.ok(), stats.ok() ? "" : stats.error().message.c_str());
+            QCOMPARE(stats.value().passesExecuted, 3u);
+            QCOMPARE(stats.value().drawCalls, 1u + 4u * 3u); // wall once, three translucent cubes in each of 4 layers
+            peeled = img;
+            QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+        }
+        auto close = [](const QColor& a, const QColor& b, int tol) {
+            return std::abs(a.red() - b.red()) <= tol && std::abs(a.green() - b.green()) <= tol &&
+                   std::abs(a.blue() - b.blue()) <= tol;
+        };
+        const QColor s = sorted.pixelColor(64, 64), p = peeled.pixelColor(64, 64);
+        QVERIFY2(close(s, p, 4), qPrintable(s.name() + " vs " + p.name()));
+
+        // with two layers the farthest translucent cube is dropped: the pixel changes
+        {
+            gPeelLayers = 2;
+            Rig rig;
+            EngineBuilder builder;
+            builder.addRenderer<MeshRenderer>();
+            QVERIFY(setupRig(rig, builder));
+            build(rig);
+            centre(rig, twoLayers);
+        }
+        QVERIFY(!close(s, twoLayers.pixelColor(64, 64), 10));
+    }
+
+    void depthPeelingFallsBackToSortedOnMultisampledTargets()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        const bool has4 = probe->rhi()->supportedSampleCounts().contains(4);
+        probe.reset();
+        if (!has4)
+            QSKIP("4x MSAA is not supported by this device");
+        struct Reset { ~Reset() { gTransparency = TransparencyMode::Sorted; } } reset;
+        gTransparency = TransparencyMode::DepthPeeling;
+        Rig rig;
+        EngineBuilder builder;
+        builder.addRenderer<MeshRenderer>();
+        QVERIFY(setupRig(rig, builder, QSize(128, 128), 4));
+        const Entity e = addCube(rig, "Glass", {}, {1, 0, 0, 1});
+        rig.scene.patchComponent<MaterialComponent>(e, [](MaterialComponent& m) { m.opacity = 0.5f; });
+        QImage img;
+        auto stats = renderToImage(rig, img);
+        QVERIFY2(stats.ok(), stats.ok() ? "" : stats.error().message.c_str());
+        QCOMPARE(stats.value().drawCalls, 1u);                 // drawn once by the sorted transparent pass
+        QVERIFY(coveredPixels(img) > 500);
         QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
     }
 };

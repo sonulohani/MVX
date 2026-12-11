@@ -16,6 +16,8 @@ Result<void> EngineConfig::validate() const
         return makeError(ErrorCode::InvalidConfiguration, "graphics.adapterIndex must be -1 (auto) or an index >= 0");
     if (const int s = rendering.sampleCount; s != 1 && s != 2 && s != 4 && s != 8 && s != 16)
         return makeError(ErrorCode::InvalidConfiguration, "rendering.sampleCount must be 1, 2, 4, 8 or 16");
+    if (rendering.depthPeelLayers < 1 || rendering.depthPeelLayers > 8)
+        return makeError(ErrorCode::InvalidConfiguration, "rendering.depthPeelLayers must be between 1 and 8");
     if (resources.gpuMemoryBudget == 0)
         return makeError(ErrorCode::InvalidConfiguration, "resources.gpuMemoryBudget must be greater than 0");
     if (resources.meshEvictionFrames == 0)

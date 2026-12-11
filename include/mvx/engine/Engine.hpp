@@ -20,6 +20,7 @@
 #include <mvx/rendering/GpuMeshCache.hpp>
 #include <mvx/rendering/MeshPicker.hpp>
 #include <mvx/rendering/OitTargets.hpp>
+#include <mvx/rendering/PeelTargets.hpp>
 #include <mvx/rendering/RenderGraph.hpp>
 #include <mvx/rendering/Renderer.hpp>
 #include <mvx/rendering/SceneExtractor.hpp>
@@ -127,6 +128,9 @@ private:
     SceneExtractor m_extractor;
     std::unique_ptr<OitTargets> m_oit;
     bool m_oitWarned = false;
+    std::unique_ptr<PeelTargets> m_peel;
+    bool m_peelWarned = false;
+    [[nodiscard]] PeelTargets* peelFor(const RenderTargetInfo& target);
     [[nodiscard]] OitTargets* oitFor(const RenderTargetInfo& target);
     MeshPicker m_picker;   // after m_graphics: released before the context
     RenderScene m_renderScene;

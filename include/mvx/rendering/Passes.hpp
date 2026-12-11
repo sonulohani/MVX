@@ -74,7 +74,27 @@ private:
     ResourceId m_color, m_depth;
 };
 
+/// Depth peeling: renders categories::Peeled once per layer (nearest first) into
+/// separate images, then blends the layers over the view colour back to front.
+/// Does nothing when peeling is inactive or nothing was submitted.
+class MVX_RENDERING_EXPORT DepthPeelPass final : public IRenderPass {
+public:
+    DepthPeelPass(ResourceId color, ResourceId depth) : m_color(color), m_depth(depth) {}
+    [[nodiscard]] std::string_view name() const override { return "DepthPeelPass"; }
+    void setup(RenderGraphBuilder& b) override
+    {
+        b.readWrite(m_color);
+        b.read(m_depth);
+    }
+    void execute(RenderPassContext& ctx) override;
+
+private:
+    ResourceId m_color, m_depth;
+};
+
 [[nodiscard]] MVX_RENDERING_EXPORT RenderGraph makeDefaultRenderGraph();
+/// Opaque, sorted transparent, then DepthPeelPass.
+[[nodiscard]] MVX_RENDERING_EXPORT RenderGraph makeDepthPeelingRenderGraph();
 /// Opaque, sorted transparent, then weighted blended OIT accumulate + composite.
 [[nodiscard]] MVX_RENDERING_EXPORT RenderGraph makeWeightedBlendedRenderGraph();
 

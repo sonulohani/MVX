@@ -28,6 +28,8 @@ struct RenderConfig {
     /// multiple render targets and RGBA16F/R16F; otherwise the engine logs a warning
     /// and draws sorted.
     TransparencyMode transparency = TransparencyMode::Sorted;
+    /// Layers per pixel for TransparencyMode::DepthPeeling (1..8); deeper surfaces are not drawn.
+    int depthPeelLayers = 4;
     Vec4f clearColor{0.08f, 0.09f, 0.11f, 1.0f};
 };
 

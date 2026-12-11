@@ -42,6 +42,36 @@ void OitCompositePass::execute(RenderPassContext& ctx)
     oit->composite(ctx.commandBuffer(), ctx.target().renderPassDescriptor, ctx.targetSize());
 }
 
+void DepthPeelPass::execute(RenderPassContext& ctx)
+{
+    PeelTargets* peel = ctx.peel();
+    if (!peel || ctx.queueEmpty(categories::Peeled))
+        return;
+    QRhiCommandBuffer* cb = ctx.commandBuffer();
+    const QSize size = ctx.targetSize();
+    for (int layer = 0; layer < peel->layers(); ++layer) {
+        cb->beginPass(peel->renderTarget(layer), QColor::fromRgbF(0, 0, 0, 0), {1.0f, 0});
+        cb->setViewport({0, 0, float(size.width()), float(size.height())});
+        cb->setScissor({0, 0, size.width(), size.height()});
+        ctx.setPeelLayer(layer);
+        ctx.drawQueue(categories::Peeled);
+        cb->endPass();
+    }
+    ctx.setPeelLayer(-1);
+    auto scope = ctx.beginRenderPass(m_color, m_depth, LoadOp::Load);
+    for (int layer = peel->layers() - 1; layer >= 0; --layer)
+        peel->composite(cb, ctx.target().renderPassDescriptor, layer);
+}
+
+RenderGraph makeDepthPeelingRenderGraph()
+{
+    RenderGraph g;
+    g.addPass<OpaquePass>(g.viewColor(), g.viewDepth());
+    g.addPass<TransparentPass>(g.viewColor(), g.viewDepth());
+    g.addPass<DepthPeelPass>(g.viewColor(), g.viewDepth());
+    return g;
+}
+
 RenderGraph makeWeightedBlendedRenderGraph()
 {
     RenderGraph g;

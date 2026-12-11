@@ -92,6 +92,7 @@ OitTargets* Engine::oitFor(const RenderTargetInfo& target)
     if (m_oit && m_oit->size() == target.size && m_oit->depth() == target.depth)
         return m_oit.get();
     m_oit.reset();
+    m_peel.reset();
     std::string why;
     if (target.sampleCount != 1)
         why = "the render target is multisampled";
@@ -106,6 +107,30 @@ OitTargets* Engine::oitFor(const RenderTargetInfo& target)
         m_oitWarned = true;
     }
     return m_oit.get();
+}
+
+PeelTargets* Engine::peelFor(const RenderTargetInfo& target)
+{
+    if (m_config.rendering.transparency != TransparencyMode::DepthPeeling)
+        return nullptr;
+    const int layers = m_config.rendering.depthPeelLayers;
+    if (m_peel && m_peel->size() == target.size && m_peel->opaqueDepth() == target.depth && m_peel->layers() == layers)
+        return m_peel.get();
+    m_peel.reset();
+    std::string why;
+    if (target.sampleCount != 1)
+        why = "the render target is multisampled";
+    else if (!target.depth)
+        why = "the render target does not expose its depth texture";
+    else if (auto r = PeelTargets::create(*m_graphics, target.size, target.depth, layers); r)
+        m_peel = std::move(r).value();
+    else
+        why = r.error().message;
+    if (!m_peel && !m_peelWarned) {
+        m_log.warning("depth peeling unavailable (" + why + "); drawing translucent meshes sorted");
+        m_peelWarned = true;
+    }
+    return m_peel.get();
 }
 
 Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
@@ -146,6 +171,7 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
     }
 
     OitTargets* oit = oitFor(target);
+    PeelTargets* peel = peelFor(target);
 
     FrameStats stats;
     stats.graphRecompiled = std::exchange(m_graphJustCompiled, false);
@@ -161,7 +187,7 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
     QRhiResourceUpdateBatch* updates = rhi->nextResourceUpdateBatch();
     FramePrepareContext prep(*m_graphics, updates, view, *m_meshCache, target.renderPassDescriptor, m_queues,
                              frameIndex, m_log, stats, target.sampleCount,
-                             oit ? oit->renderPassDescriptor() : nullptr);
+                             oit ? oit->renderPassDescriptor() : nullptr, peel);
     for (std::uint32_t index : m_renderers.drawOrder()) {
         prep.setCurrentRenderer(index);
         m_renderers.at(index)->prepare(m_renderScene, prep);
@@ -172,6 +198,7 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
     RenderPassContext passContext(*m_graphics, cb, view, target, m_renderers, m_queues, m_renderScene, frame, stats,
                                   m_compiled->viewColor(), m_compiled->viewDepth());
     passContext.setOit(oit);
+    passContext.setPeel(peel);
     executeRenderGraph(*m_compiled, passContext);
 
     if (target.sampleCount > 1) {

@@ -29,6 +29,8 @@
 namespace mvx {
 
 /// Counters reported for every rendered frame (profiling hook).
+class PeelTargets;
+
 struct FrameStats {
     std::uint32_t passesExecuted = 0;
     std::uint32_t passesSkipped = 0;
@@ -71,9 +73,9 @@ public:
     FramePrepareContext(GraphicsContext& graphics, QRhiResourceUpdateBatch* updates, const RenderView& view,
                         GpuMeshCache& meshes, QRhiRenderPassDescriptor* rp, RenderQueueSet& queues,
                         std::uint64_t frameIndex, Log log, FrameStats& stats, int sampleCount = 1,
-                        QRhiRenderPassDescriptor* oitRp = nullptr)
+                        QRhiRenderPassDescriptor* oitRp = nullptr, PeelTargets* peel = nullptr)
         : m_graphics(graphics), m_updates(updates), m_view(view), m_meshes(meshes), m_rp(rp), m_queues(queues),
-          m_frameIndex(frameIndex), m_log(std::move(log)), m_stats(stats), m_sampleCount(sampleCount), m_oitRp(oitRp)
+          m_frameIndex(frameIndex), m_log(std::move(log)), m_stats(stats), m_sampleCount(sampleCount), m_oitRp(oitRp), m_peel(peel)
     {
     }
     [[nodiscard]] GraphicsContext& graphics() const noexcept { return m_graphics; }
@@ -87,6 +89,9 @@ public:
     /// translucent geometry must target it (two colour outputs, see mesh_oit.frag)
     /// and be submitted to categories::OitTransparent.
     [[nodiscard]] QRhiRenderPassDescriptor* oitRenderPassDescriptor() const noexcept { return m_oitRp; }
+    /// Non-null when depth peeling is active this frame: translucent geometry goes to
+    /// categories::Peeled and its pipelines target peel->renderPassDescriptor().
+    [[nodiscard]] PeelTargets* peelTargets() const noexcept { return m_peel; }
     /// MSAA sample count pipelines must use (QRhiGraphicsPipeline::setSampleCount).
     [[nodiscard]] int sampleCount() const noexcept { return m_sampleCount; }
     [[nodiscard]] std::uint64_t frameIndex() const noexcept { return m_frameIndex; }
@@ -114,20 +119,25 @@ private:
     std::uint32_t m_currentRenderer = 0;
     int m_sampleCount = 1;
     QRhiRenderPassDescriptor* m_oitRp = nullptr;
+    PeelTargets* m_peel = nullptr;
 };
 
 /// Passed to IRenderer::render(); valid only inside a render pass.
 class RenderContext {
 public:
     RenderContext(GraphicsContext& graphics, QRhiCommandBuffer* cb, const RenderView& view,
-                  QRhiRenderPassDescriptor* rp, FrameStats& stats)
-        : m_graphics(graphics), m_cb(cb), m_view(view), m_rp(rp), m_stats(stats)
+                  QRhiRenderPassDescriptor* rp, FrameStats& stats, PeelTargets* peel = nullptr, int peelLayer = -1)
+        : m_graphics(graphics), m_cb(cb), m_view(view), m_rp(rp), m_stats(stats), m_peel(peel), m_peelLayer(peelLayer)
     {
     }
     [[nodiscard]] GraphicsContext& graphics() const noexcept { return m_graphics; }
     [[nodiscard]] QRhiCommandBuffer* commandBuffer() const noexcept { return m_cb; }
     [[nodiscard]] const RenderView& view() const noexcept { return m_view; }
     [[nodiscard]] QRhiRenderPassDescriptor* renderPassDescriptor() const noexcept { return m_rp; }
+    /// While drawing categories::Peeled: the targets and the layer being rendered (0 = nearest); otherwise
+    /// nullptr and -1.
+    [[nodiscard]] PeelTargets* peel() const noexcept { return m_peel; }
+    [[nodiscard]] int peelLayer() const noexcept { return m_peelLayer; }
     /// Renderers report draws so FrameStats stays accurate.
     void countDraw(std::uint32_t n = 1) const noexcept { m_stats.drawCalls += n; }
 
@@ -137,6 +147,8 @@ private:
     const RenderView& m_view;
     QRhiRenderPassDescriptor* m_rp;
     FrameStats& m_stats;
+    PeelTargets* m_peel;
+    int m_peelLayer;
 };
 
 /// Draws a kind of data. Only `render` is mandatory.

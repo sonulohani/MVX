@@ -42,7 +42,7 @@ void RenderPassContext::drawQueue(RenderCategory category)
         const RenderQueue slice = queue.forRenderer(index);
         if (slice.empty())
             continue;
-        RenderContext rc(m_graphics, m_cb, m_view, m_target.renderPassDescriptor, m_stats);
+        RenderContext rc(m_graphics, m_cb, m_view, m_target.renderPassDescriptor, m_stats, m_peel, m_peelLayer);
         m_renderers.at(index)->render(rc, slice);
     }
 }

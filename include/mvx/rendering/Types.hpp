@@ -26,6 +26,8 @@ inline constexpr RenderCategory Overlay{3};
 inline constexpr RenderCategory Picking{4};
 /// Transparent geometry drawn with weighted blended OIT (see OitAccumulatePass).
 inline constexpr RenderCategory OitTransparent{5};
+/// Transparent geometry drawn with depth peeling (see DepthPeelPass).
+inline constexpr RenderCategory Peeled{6};
 } // namespace categories
 
 enum class LoadOp { Clear, Load };
@@ -34,6 +36,7 @@ enum class LoadOp { Clear, Load };
 enum class TransparencyMode {
     Sorted,          ///< back-to-front alpha blending (exact for non-intersecting geometry, order dependent)
     WeightedBlended, ///< weighted blended OIT: order independent, approximate; single-sampled targets only
+    DepthPeeling,    ///< exact for up to RenderConfig::depthPeelLayers layers per pixel; one pass per layer
 };
 
 /// Per-frame information handed to passes (conditional execution, animation).

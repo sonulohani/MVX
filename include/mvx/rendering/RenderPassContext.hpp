@@ -11,6 +11,7 @@
 
 #include <mvx/rendering/RenderGraph.hpp>
 #include <mvx/rendering/OitTargets.hpp>
+#include <mvx/rendering/PeelTargets.hpp>
 #include <mvx/rendering/Renderer.hpp>
 
 namespace mvx {
@@ -57,6 +58,12 @@ public:
     /// Weighted blended OIT state, or nullptr when OIT is not active for this frame.
     [[nodiscard]] OitTargets* oit() const noexcept { return m_oit; }
     void setOit(OitTargets* oit) noexcept { m_oit = oit; }
+    /// Depth peeling state, or nullptr when it is not active for this frame.
+    [[nodiscard]] PeelTargets* peel() const noexcept { return m_peel; }
+    void setPeel(PeelTargets* peel) noexcept { m_peel = peel; }
+    /// Layer reported to renderers by drawQueue() (-1 outside peeling).
+    void setPeelLayer(int layer) noexcept { m_peelLayer = layer; }
+    [[nodiscard]] bool queueEmpty(RenderCategory category) const { return m_queues.queue(category).empty(); }
     [[nodiscard]] QRhiCommandBuffer* cb() const noexcept { return m_cb; }
     [[nodiscard]] const RenderTargetInfo& target() const noexcept { return m_target; }
 
@@ -91,6 +98,8 @@ private:
     ResourceId m_viewColor, m_viewDepth;
     std::unordered_map<std::uint32_t, QRhiTexture*> m_bound;
     OitTargets* m_oit = nullptr;
+    PeelTargets* m_peel = nullptr;
+    int m_peelLayer = -1;
 };
 
 /// Executes the passes of a compiled graph in order, skipping disabled ones.

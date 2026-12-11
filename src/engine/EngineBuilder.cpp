@@ -98,6 +98,8 @@ Result<std::unique_ptr<Engine>> EngineBuilder::build()
     if (auto r = engine->setRenderGraph(m_graph ? std::move(*m_graph)
                                                   : engine->m_config.rendering.transparency == TransparencyMode::WeightedBlended
                                                         ? makeWeightedBlendedRenderGraph()
+                                                    : engine->m_config.rendering.transparency == TransparencyMode::DepthPeeling
+                                                        ? makeDepthPeelingRenderGraph()
                                                         : makeDefaultRenderGraph()); !r)
         return r.error();
     return engine;
