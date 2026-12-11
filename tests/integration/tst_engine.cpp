@@ -522,6 +522,70 @@ private slots:
         QCOMPARE(r.error().code, ErrorCode::InvalidEntity);
         QCOMPARE(renderToImage(rig, img).ok(), true); // the engine is still usable afterwards
     }
+
+    void shadingModelsChangeThePixels()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        Rig rig;
+        EngineBuilder builder;
+        builder.addRenderer<MeshRenderer>();
+        QVERIFY(setupRig(rig, builder));
+        const Entity cube = addCube(rig, "Cube", {}, {0.2f, 0.4f, 0.8f, 1});
+        QImage lit, unlit, normals;
+        QVERIFY(renderToImage(rig, lit).ok());
+        auto setShading = [&](ShadingModel sm) {
+            QVERIFY(rig.scene.patchComponent<MaterialComponent>(cube, [&](MaterialComponent& m) { m.shading = sm; }));
+        };
+        setShading(ShadingModel::Unlit);
+        QVERIFY(renderToImage(rig, unlit).ok());
+        const QColor u = unlit.pixelColor(64, 64);
+        QVERIFY(std::abs(u.redF() - 0.2) < 0.02 && std::abs(u.greenF() - 0.4) < 0.02 && std::abs(u.blueF() - 0.8) < 0.02);
+        const QColor l = lit.pixelColor(64, 64);
+        QVERIFY2(l != u, "lit and unlit must differ");
+
+        setShading(ShadingModel::Normals);
+        QVERIFY(renderToImage(rig, normals).ok());
+        const QColor n = normals.pixelColor(64, 64); // the +Z face looks at the camera: (0,0,1) -> (0.5,0.5,1)
+        QVERIFY(std::abs(n.redF() - 0.5) < 0.03 && std::abs(n.greenF() - 0.5) < 0.03 && n.blueF() > 0.95);
+
+        setShading(ShadingModel::Flat);
+        QImage flat;
+        QVERIFY(renderToImage(rig, flat).ok());
+        QVERIFY(coveredPixels(flat) > 500);
+        QVERIFY(flat.pixelColor(64, 64).blue() > 100);
+        QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+    }
+
+    void clipPlanesCutGeometry()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        Rig rig;
+        EngineBuilder builder;
+        builder.addRenderer<MeshRenderer>();
+        QVERIFY(setupRig(rig, builder));
+        addCube(rig, "Cube", {});
+        QImage full, clipped, empty;
+        QVERIFY(renderToImage(rig, full).ok());
+        const double cx = centroidX(full);
+
+        // keep x >= 0: the left half of the cube disappears, the centroid moves right
+        RenderOptions opts;
+        opts.clipPlanes.push_back({{1, 0, 0}, 0.0f});
+        opts.readback = [&](QImage i) { clipped = std::move(i); };
+        QVERIFY(rig.engine->render(rig.scene, rig.camera, RenderTargetInfo::fromOffscreen(*rig.target), opts).ok());
+        QVERIFY(coveredPixels(clipped) < coveredPixels(full) * 0.6);
+        QVERIFY(coveredPixels(clipped) > coveredPixels(full) * 0.4);
+        QVERIFY(centroidX(clipped) > cx + 4);
+
+        // a plane that excludes everything
+        opts.clipPlanes = {{{0, 0, 1}, -100.0f}};
+        opts.readback = [&](QImage i) { empty = std::move(i); };
+        QVERIFY(rig.engine->render(rig.scene, rig.camera, RenderTargetInfo::fromOffscreen(*rig.target), opts).ok());
+        QCOMPARE(coveredPixels(empty), 0);
+        QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+    }
 };
 
 QTEST_MAIN(TstEngine)

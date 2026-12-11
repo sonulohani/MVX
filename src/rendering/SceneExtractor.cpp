@@ -31,6 +31,7 @@ std::shared_ptr<const SceneRenderData> SceneExtractor::extract(const Scene& scen
             item.diffuse = m->diffuse;
             item.specular = m->specular;
             item.shininess = m->shininess;
+            item.shading = m->shading;
             item.doubleSided = m->doubleSided;
             item.depthTest = m->depthTest;
             item.depthWrite = m->depthWrite;

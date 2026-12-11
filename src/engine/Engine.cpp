@@ -104,6 +104,11 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
     RenderView view = std::move(viewResult).value();
     view.layerMask = options.layerMask;
     view.clearColor = m_config.rendering.clearColor;
+    if (options.clipPlanes.size() > static_cast<std::size_t>(RenderView::kMaxClipPlanes))
+        m_log.warning("more clip planes than supported; extra planes are ignored");
+    view.clipPlaneCount = static_cast<int>(std::min<std::size_t>(options.clipPlanes.size(), RenderView::kMaxClipPlanes));
+    for (int i = 0; i < view.clipPlaneCount; ++i)
+        view.clipPlanes[i] = options.clipPlanes[static_cast<std::size_t>(i)];
 
     // Host-managed: the caller owns the frame and its command buffer (outside any
     // render pass). Otherwise the engine runs its own offscreen frame.

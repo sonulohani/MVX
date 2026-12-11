@@ -50,7 +50,16 @@ struct MeshComponent {
 };
 
 /// Simple Blinn-Phong style material data.
+/// How a mesh is shaded.
+enum class ShadingModel : std::uint8_t {
+    Lit,      ///< Blinn-Phong with the view's directional light (default)
+    Flat,     ///< one lit colour per triangle (face normal from screen-space derivatives)
+    Unlit,    ///< base colour only, no lighting (labels, overlays, segmentation masks)
+    Normals,  ///< world-space normal as colour (debugging)
+};
+
 struct MaterialComponent {
+    ShadingModel shading = ShadingModel::Lit;
     Vec4f baseColor{0.8f, 0.8f, 0.8f, 1.0f};
     float opacity = 1.0f;
     float ambient = 0.2f;

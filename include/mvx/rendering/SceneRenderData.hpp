@@ -28,6 +28,7 @@ struct MeshItem {
     Vec4f baseColor{0.8f, 0.8f, 0.8f, 1.0f};
     float opacity = 1.0f;          ///< material.opacity * renderProperties.opacity
     float ambient = 0.2f, diffuse = 0.8f, specular = 0.2f, shininess = 32.0f;
+    ShadingModel shading = ShadingModel::Lit;
     bool wireframe = false;
     bool doubleSided = false;
     bool depthTest = true;

@@ -21,6 +21,8 @@ struct ViewUbo {
     float lightDir[4];
     float lightColor[4];
     float eye[4];
+    float clip[RenderView::kMaxClipPlanes][4];
+    std::int32_t clipCount[4];
 };
 
 struct ObjectUbo {
@@ -28,6 +30,7 @@ struct ObjectUbo {
     float normalMatrix[16];
     float baseColor[4];
     float material[4];
+    std::int32_t flags[4]; // x: ShadingModel
 };
 
 struct PipelineKey {
@@ -219,6 +222,13 @@ void MeshRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
     vu.eye[0] = static_cast<float>(view.cameraPosition.x);
     vu.eye[1] = static_cast<float>(view.cameraPosition.y);
     vu.eye[2] = static_cast<float>(view.cameraPosition.z);
+    for (int i = 0; i < view.clipPlaneCount; ++i) {
+        vu.clip[i][0] = view.clipPlanes[i].normal.x;
+        vu.clip[i][1] = view.clipPlanes[i].normal.y;
+        vu.clip[i][2] = view.clipPlanes[i].normal.z;
+        vu.clip[i][3] = view.clipPlanes[i].offset;
+    }
+    vu.clipCount[0] = view.clipPlaneCount;
     up->updateDynamicBuffer(d->viewUbo.get(), 0, sizeof(ViewUbo), &vu);
 
     for (const MeshItem* m : items) {
@@ -246,6 +256,7 @@ void MeshRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
         ou.material[1] = m->diffuse;
         ou.material[2] = m->specular;
         ou.material[3] = m->shininess;
+        ou.flags[0] = static_cast<std::int32_t>(m->shading);
         const quint32 offset = drawIndex * d->objectStride;
         up->updateDynamicBuffer(d->objectUbo.get(), offset, sizeof(ObjectUbo), &ou);
         d->draws.push_back({gm, pipeline, offset});

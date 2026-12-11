@@ -17,6 +17,8 @@ layout(std140, binding = 0) uniform ViewData {
     vec4 lightDir;    // xyz: direction towards the light (world)
     vec4 lightColor;
     vec4 eyePos;
+    vec4 clip[6];     // world-space planes (xyz normal, w offset)
+    ivec4 clipCount;  // x: number of planes
 } view;
 
 layout(std140, binding = 1) uniform ObjectData {
@@ -24,6 +26,7 @@ layout(std140, binding = 1) uniform ObjectData {
     mat4 normalMatrix;
     vec4 baseColor;   // rgb, a = base alpha * opacity
     vec4 material;    // ambient, diffuse, specular, shininess
+    ivec4 flags;      // x: shading model
 } obj;
 
 void main()

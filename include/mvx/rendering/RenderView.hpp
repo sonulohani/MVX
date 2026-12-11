@@ -24,7 +24,14 @@ struct ViewLighting {
 
 /// Everything a pass/renderer needs to know about the camera and viewport.
 /// Several views can be rendered from one snapshot.
+/// A world-space half-space: points with `dot(normal, p) + offset >= 0` are kept.
+struct ClipPlane {
+    Vec3f normal{0, 0, 1};
+    float offset = 0.0f;
+};
+
 struct RenderView {
+    static constexpr int kMaxClipPlanes = 6;
     Entity camera;
     int width = 0;
     int height = 0;
@@ -38,6 +45,8 @@ struct RenderView {
     double nearPlane = 1.0;
     double farPlane = 1000.0;
     ViewLighting lighting;
+    int clipPlaneCount = 0;                       ///< entries of `clipPlanes` in use
+    ClipPlane clipPlanes[kMaxClipPlanes];
 
     /// Builds the view for `camera` from the snapshot. `clipCorrection` is the
     /// backend's clip-space fix-up (QRhi::clipSpaceCorrMatrix()) as a column-major matrix.

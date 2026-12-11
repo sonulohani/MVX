@@ -30,6 +30,9 @@ struct RenderOptions {
     /// Receives the rendered image (read back from the target colour texture).
     std::function<void(QImage)> readback;
     std::uint32_t layerMask = 0xFFFFFFFFu;
+    /// World-space clip planes (at most RenderView::kMaxClipPlanes, extra ones are
+    /// ignored with a warning). Geometry on the negative side is discarded.
+    std::vector<ClipPlane> clipPlanes;
     std::uint32_t viewIndex = 0;
     double timeSeconds = 0.0;
 };
