@@ -49,11 +49,12 @@ struct RenderTargetInfo {
     QRhiRenderPassDescriptor* renderPassDescriptor = nullptr;
     int sampleCount = 1;                              ///< MSAA samples of the render targets
     QRhiTextureRenderTarget* resolveTarget = nullptr; ///< set when sampleCount > 1: resolves into `color`
+    QRhiTexture* depth = nullptr;                     ///< the targets' depth texture (needed by OIT)
 
     [[nodiscard]] static RenderTargetInfo fromOffscreen(const OffscreenTarget& t)
     {
         return {t.size(),        t.colorTexture(),          t.clearTarget(), t.loadTarget(),
-                t.renderPassDescriptor(), t.sampleCount(), t.resolveTarget()};
+                t.renderPassDescriptor(), t.sampleCount(), t.resolveTarget(),       t.depthStencil()};
     }
 };
 
@@ -69,9 +70,10 @@ class FramePrepareContext {
 public:
     FramePrepareContext(GraphicsContext& graphics, QRhiResourceUpdateBatch* updates, const RenderView& view,
                         GpuMeshCache& meshes, QRhiRenderPassDescriptor* rp, RenderQueueSet& queues,
-                        std::uint64_t frameIndex, Log log, FrameStats& stats, int sampleCount = 1)
+                        std::uint64_t frameIndex, Log log, FrameStats& stats, int sampleCount = 1,
+                        QRhiRenderPassDescriptor* oitRp = nullptr)
         : m_graphics(graphics), m_updates(updates), m_view(view), m_meshes(meshes), m_rp(rp), m_queues(queues),
-          m_frameIndex(frameIndex), m_log(std::move(log)), m_stats(stats), m_sampleCount(sampleCount)
+          m_frameIndex(frameIndex), m_log(std::move(log)), m_stats(stats), m_sampleCount(sampleCount), m_oitRp(oitRp)
     {
     }
     [[nodiscard]] GraphicsContext& graphics() const noexcept { return m_graphics; }
@@ -81,6 +83,10 @@ public:
     [[nodiscard]] GpuMeshCache& meshes() const noexcept { return m_meshes; }
     /// Compatible with every render target the built-in passes use; create pipelines against it.
     [[nodiscard]] QRhiRenderPassDescriptor* renderPassDescriptor() const noexcept { return m_rp; }
+    /// Non-null when weighted blended OIT is active this frame: pipelines for
+    /// translucent geometry must target it (two colour outputs, see mesh_oit.frag)
+    /// and be submitted to categories::OitTransparent.
+    [[nodiscard]] QRhiRenderPassDescriptor* oitRenderPassDescriptor() const noexcept { return m_oitRp; }
     /// MSAA sample count pipelines must use (QRhiGraphicsPipeline::setSampleCount).
     [[nodiscard]] int sampleCount() const noexcept { return m_sampleCount; }
     [[nodiscard]] std::uint64_t frameIndex() const noexcept { return m_frameIndex; }
@@ -107,6 +113,7 @@ private:
     FrameStats& m_stats;
     std::uint32_t m_currentRenderer = 0;
     int m_sampleCount = 1;
+    QRhiRenderPassDescriptor* m_oitRp = nullptr;
 };
 
 /// Passed to IRenderer::render(); valid only inside a render pass.

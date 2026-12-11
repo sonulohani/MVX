@@ -10,7 +10,7 @@ work lands.
 | 2 | Scene: EnTT, entities, components, hierarchy, transforms, mesh/camera/visibility, snapshot/extraction, tests | done |
 | 3 | Rendering foundation: render scene, renderer registry, queues, render graph, mesh renderer + material, custom component extraction, custom renderer/pass examples validated from a consumer | done |
 | 4 | Qt Quick: `QQuickRhiItem` `SceneWindow`, cameras, `OrbitCameraController`, `MeshView`, borrowed context, host-managed frames | done (optional `MVX_BUILD_QTQUICK`) |
-| 5 | Advanced mesh rendering: lighting variants, wireframe, MSAA resolve, layers, clipping, GPU picking, weighted-blended OIT | planned |
+| 5 | Advanced mesh rendering: lighting variants, wireframe, MSAA resolve, layers, clipping, GPU picking, weighted-blended OIT | done (see [mesh_rendering.md](mesh_rendering.md)) |
 | 6 | Medical: `Imaging`, `Volume` (3D textures, ray marching, transfer functions, window/level), MPR, GPU slicing, landmarks, measurements, LPS/RAS utilities | planned |
 | 7 | Depth peeling, A-buffer (capability gated), GPU CSG, large volumes, synchronized medical views, planning overlays | planned |
 | 8 | Profiling hooks, budgets and eviction, pipeline cache, pooling, incremental sync, async uploads, benchmarks, packaging, API freeze | planned |
@@ -20,9 +20,9 @@ work lands.
 * `SceneExtractor` re-extracts the whole scene when the scene version changed
   (the change set exists and is exposed; consuming it for incremental extraction
   is Phase 8).
-* `sampleCount` must be 1 (no MSAA resolve yet).
+* MSAA and weighted blended OIT are mutually exclusive (OIT falls back to sorted blending on a multisampled target). Picking is mesh-only and not available inside host frames.
 * Built in: `OpaquePass`, `TransparentPass` (alpha-blended meshes, back to front)
-  and `MeshRenderer`. No picking, volume or compute pass is provided yet (the
+  and `MeshRenderer`. No volume or compute pass is provided yet (the
   graph supports them). Only the view colour/depth attachments can be bound by
   `beginRenderPass`; transient graph attachments are validated but not allocated.
 * The offscreen target uses a depth *texture* because QRhi never stores depth

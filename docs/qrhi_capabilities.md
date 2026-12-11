@@ -27,7 +27,7 @@ by running code (`tests/graphics`, `examples/triangle`).
 |---|---|---|
 | Resource aliasing between transient attachments | QRhi has no aliasing API; memory is managed internally | Render graph computes lifetimes (so aliasing *could* be added) but allocates each transient separately. Pooling by compatible description is used instead. |
 | Explicit barriers / layout transitions | QRhi tracks Vulkan layouts and barriers itself | Never emit them from MVX passes. Native code gets only the documented boundaries. |
-| Reading **MSAA** colour directly | Must resolve (`setResolveTexture`) | `sampleCount > 1` requires a resolve target; the first slice renders `sampleCount == 1`, other values are rejected by config validation until the resolve path lands (Phase 5). |
+| Reading **MSAA** colour directly | Must resolve (`setResolveTexture`) | `sampleCount > 1` requires a resolve target; `OffscreenTarget` owns multisampled colour/depth textures and a final empty pass resolves them (Phase 5). |
 | A-buffer / per-pixel linked lists | needs storage buffers + atomics in fragment shaders (`bufferLoadStore` is declared, but fragment-stage storage writes are backend/driver dependent) | Planned as capability-gated, with weighted-blended OIT as the portable fallback (Phase 5/7). |
 | Mesh shaders, ray tracing, bindless, timeline semaphores | Not exposed | Native Vulkan extension path only, capability-gated. |
 | GPU timestamps | `Feature::Timestamps` + `EnableTimestamps` flag, only on some backends | Exposed as capability; profiling hooks in Phase 8. |

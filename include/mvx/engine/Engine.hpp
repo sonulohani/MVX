@@ -19,6 +19,7 @@
 #include <mvx/graphics/GraphicsContext.hpp>
 #include <mvx/rendering/GpuMeshCache.hpp>
 #include <mvx/rendering/MeshPicker.hpp>
+#include <mvx/rendering/OitTargets.hpp>
 #include <mvx/rendering/RenderGraph.hpp>
 #include <mvx/rendering/Renderer.hpp>
 #include <mvx/rendering/SceneExtractor.hpp>
@@ -124,6 +125,9 @@ private:
     std::unique_ptr<GpuMeshCache> m_meshCache;
     RendererRegistry m_renderers;
     SceneExtractor m_extractor;
+    std::unique_ptr<OitTargets> m_oit;
+    bool m_oitWarned = false;
+    [[nodiscard]] OitTargets* oitFor(const RenderTargetInfo& target);
     MeshPicker m_picker;   // after m_graphics: released before the context
     RenderScene m_renderScene;
     RenderQueueSet m_queues;

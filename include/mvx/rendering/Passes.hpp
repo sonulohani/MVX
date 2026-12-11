@@ -44,6 +44,38 @@ private:
 };
 
 /// Opaque followed by transparent geometry. Applications may replace it entirely.
+/// Weighted blended OIT, step 1: draws categories::OitTransparent into the
+/// accumulation/coverage targets (depth-tested against the opaque depth).
+/// Does nothing when OIT is not active.
+class MVX_RENDERING_EXPORT OitAccumulatePass final : public IRenderPass {
+public:
+    explicit OitAccumulatePass(ResourceId depth) : m_depth(depth) {}
+    [[nodiscard]] std::string_view name() const override { return "OitAccumulatePass"; }
+    void setup(RenderGraphBuilder& b) override { b.read(m_depth); }
+    void execute(RenderPassContext& ctx) override;
+
+private:
+    ResourceId m_depth;
+};
+
+/// Step 2: blends the accumulated transparency over the view colour.
+class MVX_RENDERING_EXPORT OitCompositePass final : public IRenderPass {
+public:
+    OitCompositePass(ResourceId color, ResourceId depth) : m_color(color), m_depth(depth) {}
+    [[nodiscard]] std::string_view name() const override { return "OitCompositePass"; }
+    void setup(RenderGraphBuilder& b) override
+    {
+        b.readWrite(m_color);
+        b.read(m_depth);
+    }
+    void execute(RenderPassContext& ctx) override;
+
+private:
+    ResourceId m_color, m_depth;
+};
+
 [[nodiscard]] MVX_RENDERING_EXPORT RenderGraph makeDefaultRenderGraph();
+/// Opaque, sorted transparent, then weighted blended OIT accumulate + composite.
+[[nodiscard]] MVX_RENDERING_EXPORT RenderGraph makeWeightedBlendedRenderGraph();
 
 } // namespace mvx

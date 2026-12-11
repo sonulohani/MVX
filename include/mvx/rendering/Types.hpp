@@ -24,9 +24,17 @@ inline constexpr RenderCategory Transparent{1};
 inline constexpr RenderCategory Volume{2};
 inline constexpr RenderCategory Overlay{3};
 inline constexpr RenderCategory Picking{4};
+/// Transparent geometry drawn with weighted blended OIT (see OitAccumulatePass).
+inline constexpr RenderCategory OitTransparent{5};
 } // namespace categories
 
 enum class LoadOp { Clear, Load };
+
+/// How translucent meshes are combined.
+enum class TransparencyMode {
+    Sorted,          ///< back-to-front alpha blending (exact for non-intersecting geometry, order dependent)
+    WeightedBlended, ///< weighted blended OIT: order independent, approximate; single-sampled targets only
+};
 
 /// Per-frame information handed to passes (conditional execution, animation).
 struct FrameInfo {

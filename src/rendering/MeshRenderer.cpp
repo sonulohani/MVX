@@ -35,6 +35,7 @@ struct ObjectUbo {
 
 struct PipelineKey {
     bool wireframe, doubleSided, depthTest, depthWrite, blend;
+    bool oit;
     int samples;
     QRhiRenderPassDescriptor* rp;
     friend bool operator==(const PipelineKey&, const PipelineKey&) = default;
@@ -49,6 +50,7 @@ struct PipelineKeyHash {
         h = h * 31 + (k.depthWrite ? 1 : 0);
         h = h * 31 + (k.blend ? 1 : 0);
         h = h * 31 + static_cast<std::size_t>(k.samples);
+        h = h * 31 + (k.oit ? 1 : 0);
         return h;
     }
 };
@@ -71,7 +73,7 @@ struct Draw {
 } // namespace
 
 struct MeshRenderer::Impl {
-    QShader vs, fs;
+    QShader vs, fs, fsOit;
     RhiPtr<QRhiBuffer> viewUbo;
     RhiPtr<QRhiBuffer> objectUbo;
     RhiPtr<QRhiShaderResourceBindings> srb;
@@ -106,7 +108,7 @@ struct MeshRenderer::Impl {
             return it->second.get();
         QRhi* rhi = gfx.rhi();
         auto p = adopt(rhi->newGraphicsPipeline());
-        p->setShaderStages({{QRhiShaderStage::Vertex, vs}, {QRhiShaderStage::Fragment, fs}});
+        p->setShaderStages({{QRhiShaderStage::Vertex, vs}, {QRhiShaderStage::Fragment, key.oit ? fsOit : fs}});
         QRhiVertexInputLayout layout;
         layout.setBindings({{6 * sizeof(float)}});
         layout.setAttributes({{0, 0, QRhiVertexInputAttribute::Float3, 0},
@@ -127,7 +129,17 @@ struct MeshRenderer::Impl {
         p->setDepthTest(key.depthTest);
         p->setDepthWrite(key.depthWrite);
         p->setDepthOp(QRhiGraphicsPipeline::Less);
-        if (key.blend) {
+        if (key.oit) {
+            // accumulation: additive; coverage: c' = a + c * (1 - a) (cleared to 0)
+            QRhiGraphicsPipeline::TargetBlend accum, coverage;
+            accum.enable = true;
+            accum.srcColor = accum.srcAlpha = QRhiGraphicsPipeline::One;
+            accum.dstColor = accum.dstAlpha = QRhiGraphicsPipeline::One;
+            coverage.enable = true;
+            coverage.srcColor = coverage.srcAlpha = QRhiGraphicsPipeline::One;
+            coverage.dstColor = coverage.dstAlpha = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+            p->setTargetBlends({accum, coverage});
+        } else if (key.blend) {
             QRhiGraphicsPipeline::TargetBlend blend;
             blend.enable = true;
             blend.srcColor = QRhiGraphicsPipeline::SrcAlpha;
@@ -156,12 +168,14 @@ void MeshRenderer::initialize(GraphicsContext& gfx)
 {
     auto vs = loadShader(":/mvx/shaders/mesh.vert.qsb");
     auto fs = loadShader(":/mvx/shaders/mesh.frag.qsb");
-    if (!vs || !fs) {
+    auto fsOit = loadShader(":/mvx/shaders/mesh_oit.frag.qsb");
+    if (!vs || !fs || !fsOit) {
         gfx.log().error("MeshRenderer: built-in shaders are missing from the build");
         return;
     }
     d->vs = vs.value();
     d->fs = fs.value();
+    d->fsOit = fsOit.value();
 
     QRhi* rhi = gfx.rhi();
     const int align = rhi->ubufAlignment();
@@ -239,8 +253,10 @@ void MeshRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
         if (!gm)
             continue;
         const bool blend = m->opacity < 1.0f;
-        const PipelineKey key{m->wireframe, m->doubleSided, m->depthTest, m->depthWrite && !blend, blend,
-                              ctx.sampleCount(), ctx.renderPassDescriptor()};
+        QRhiRenderPassDescriptor* oitRp = blend ? ctx.oitRenderPassDescriptor() : nullptr;
+        const bool oit = oitRp != nullptr;
+        const PipelineKey key{m->wireframe, m->doubleSided, m->depthTest, m->depthWrite && !blend, blend, oit,
+                              oit ? 1 : ctx.sampleCount(), oit ? oitRp : ctx.renderPassDescriptor()};
         QRhiGraphicsPipeline* pipeline = d->pipelineFor(gfx, key);
         if (!pipeline)
             continue;
@@ -266,7 +282,10 @@ void MeshRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
 
         const double depth = view.normalizedDepth({m->worldDouble.at(0, 3), m->worldDouble.at(1, 3), m->worldDouble.at(2, 3)});
         const std::uint32_t layer = m->layerMask ? static_cast<std::uint32_t>(std::countr_zero(m->layerMask)) : 0u;
-        if (blend)
+        if (oit)
+            ctx.submit(categories::OitTransparent, sortkey::opaque(layer, m->priority, d->pipelineIndex[pipeline], 0, 0.0),
+                       drawIndex);
+        else if (blend)
             ctx.submit(categories::Transparent, sortkey::transparent(layer, m->priority, depth), drawIndex);
         else
             ctx.submit(categories::Opaque,

@@ -95,7 +95,10 @@ Result<std::unique_ptr<Engine>> EngineBuilder::build()
         setup(engine->m_extractor);
 
     // Render graph.
-    if (auto r = engine->setRenderGraph(m_graph ? std::move(*m_graph) : makeDefaultRenderGraph()); !r)
+    if (auto r = engine->setRenderGraph(m_graph ? std::move(*m_graph)
+                                                  : engine->m_config.rendering.transparency == TransparencyMode::WeightedBlended
+                                                        ? makeWeightedBlendedRenderGraph()
+                                                        : makeDefaultRenderGraph()); !r)
         return r.error();
     return engine;
 }

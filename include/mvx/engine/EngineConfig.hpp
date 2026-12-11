@@ -13,6 +13,7 @@
 #include <mvx/core/Units.hpp>
 #include <mvx/engine/Export.hpp>
 #include <mvx/graphics/GraphicsConfig.hpp>
+#include <mvx/rendering/Types.hpp>
 
 namespace mvx {
 
@@ -23,6 +24,10 @@ struct RenderConfig {
     /// OffscreenTarget pass the count to it themselves. Device support is checked
     /// when the target is created.
     int sampleCount = 1;
+    /// WeightedBlended also needs a single-sampled render target and a device with
+    /// multiple render targets and RGBA16F/R16F; otherwise the engine logs a warning
+    /// and draws sorted.
+    TransparencyMode transparency = TransparencyMode::Sorted;
     Vec4f clearColor{0.08f, 0.09f, 0.11f, 1.0f};
 };
 

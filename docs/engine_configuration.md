@@ -32,7 +32,7 @@ classDiagram
 | Per frame | `FrameInfo` (frame index, time, user data) | Per call |
 
 `EngineConfig::validate()` returns a `Result` with a precise message
-(`sampleCount` must be 1 until MSAA resolve lands, budget non-zero, unsupported
+(`sampleCount` must be 1, 2, 4, 8 or 16, budget non-zero, unsupported
 backend, ...). `EngineBuilder::build()` validates, then initializes the graphics
 context, then initializes renderers; any failure is returned as an `Error`, not
 thrown, and the half-built engine is destroyed cleanly.

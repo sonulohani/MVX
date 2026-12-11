@@ -31,9 +31,12 @@ struct Rig {
     MeshHandle cube;
 };
 
+TransparencyMode gTransparency = TransparencyMode::Sorted;
+
 mvx::EngineConfig testConfig()
 {
     EngineConfig c;
+    c.rendering.transparency = gTransparency;
     c.graphics = test::testGraphicsConfig();
     return c;
 }
@@ -721,6 +724,57 @@ private slots:
         QVERIFY(renderToImage(rig, img).ok());
         QVERIFY(!isBackground(img.pixelColor(64, 30)));
         QVERIFY(!isBackground(img.pixelColor(64, 100)));
+        QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+    }
+
+    void weightedBlendedTransparencyIsOrderIndependent()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        struct Reset { ~Reset() { gTransparency = TransparencyMode::Sorted; } } reset;
+        gTransparency = TransparencyMode::WeightedBlended;
+        Rig rig;
+        EngineBuilder builder;
+        builder.addRenderer<MeshRenderer>();
+        QVERIFY(setupRig(rig, builder));
+
+        auto unlit = [&](const char* name, Vec4f color, float opacity, double z, double x = 0) {
+            const Entity e = addCube(rig, name, {}, color);
+            rig.scene.patchComponent<MaterialComponent>(e, [&](MaterialComponent& m) {
+                m.shading = ShadingModel::Unlit;
+                m.opacity = opacity;
+            });
+            rig.scene.setLocalTransform(e, Transform::fromTranslation({x, 0, z}));
+            return e;
+        };
+        unlit("Wall", {0, 0, 1, 1}, 1.0f, -6);
+        const Entity red = unlit("Red", {1, 0, 0, 1}, 0.5f, 2);
+        const Entity green = unlit("Green", {0, 1, 0, 1}, 0.5f, 0);
+
+        QImage img;
+        auto stats = renderToImage(rig, img);
+        QVERIFY2(stats.ok(), stats.ok() ? "" : stats.error().message.c_str());
+        QCOMPARE(stats.value().passesExecuted, 4u);
+        // coverage 1 - 0.5*0.5 = 0.75, average colour (0.5, 0.5, 0), over the blue wall
+        auto near = [](const QColor& c, double r, double g, double b) {
+            return std::abs(c.redF() - r) < 0.05 && std::abs(c.greenF() - g) < 0.05 && std::abs(c.blueF() - b) < 0.05;
+        };
+        QColor c = img.pixelColor(64, 64);
+        QVERIFY2(near(c, 0.375, 0.375, 0.25), qPrintable(c.name()));
+
+        // swapping the depth order does not change the result
+        rig.scene.setLocalTransform(red, Transform::fromTranslation({0, 0, 0}));
+        rig.scene.setLocalTransform(green, Transform::fromTranslation({0, 0, 2}));
+        QVERIFY(renderToImage(rig, img).ok());
+        c = img.pixelColor(64, 64);
+        QVERIFY2(near(c, 0.375, 0.375, 0.25), qPrintable(c.name()));
+
+        // translucent geometry behind opaque geometry stays hidden (depth is tested)
+        rig.scene.setLocalTransform(red, Transform::fromTranslation({0, 0, -10}));
+        rig.scene.setLocalTransform(green, Transform::fromTranslation({40, 0, 0}));
+        QVERIFY(renderToImage(rig, img).ok());
+        c = img.pixelColor(64, 64);
+        QVERIFY2(near(c, 0, 0, 1), qPrintable(c.name()));
         QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
     }
 };

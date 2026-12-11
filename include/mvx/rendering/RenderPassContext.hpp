@@ -10,6 +10,7 @@
 #include <utility>
 
 #include <mvx/rendering/RenderGraph.hpp>
+#include <mvx/rendering/OitTargets.hpp>
 #include <mvx/rendering/Renderer.hpp>
 
 namespace mvx {
@@ -53,6 +54,11 @@ public:
     [[nodiscard]] const FrameInfo& frame() const noexcept { return m_frame; }
     [[nodiscard]] FrameStats& stats() const noexcept { return m_stats; }
     [[nodiscard]] QSize targetSize() const noexcept { return m_target.size; }
+    /// Weighted blended OIT state, or nullptr when OIT is not active for this frame.
+    [[nodiscard]] OitTargets* oit() const noexcept { return m_oit; }
+    void setOit(OitTargets* oit) noexcept { m_oit = oit; }
+    [[nodiscard]] QRhiCommandBuffer* cb() const noexcept { return m_cb; }
+    [[nodiscard]] const RenderTargetInfo& target() const noexcept { return m_target; }
 
     /// Texture bound to an imported resource for this frame (nullptr if unbound).
     [[nodiscard]] QRhiTexture* texture(ResourceId id) const;
@@ -84,6 +90,7 @@ private:
     FrameStats& m_stats;
     ResourceId m_viewColor, m_viewDepth;
     std::unordered_map<std::uint32_t, QRhiTexture*> m_bound;
+    OitTargets* m_oit = nullptr;
 };
 
 /// Executes the passes of a compiled graph in order, skipping disabled ones.

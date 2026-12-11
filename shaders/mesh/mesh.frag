@@ -9,7 +9,13 @@
 layout(location = 0) in vec3 vNormal;
 layout(location = 1) in vec3 vWorldPos;
 
+#ifdef MVX_OIT
+// Weighted blended order-independent transparency: accumulation and coverage targets.
+layout(location = 0) out vec4 accumColor;
+layout(location = 1) out vec4 coverage;
+#else
 layout(location = 0) out vec4 fragColor;
+#endif
 
 layout(std140, binding = 0) uniform ViewData {
     mat4 viewProj;
@@ -28,16 +34,11 @@ layout(std140, binding = 1) uniform ObjectData {
     ivec4 flags;      // x: shading model
 } obj;
 
-void main()
+vec4 shadeColor()
 {
-    for (int i = 0; i < view.clipCount.x; ++i)
-        if (dot(view.clip[i].xyz, vWorldPos) + view.clip[i].w < 0.0)
-            discard;
-
     int shading = obj.flags.x;
     if (shading == 2) { // Unlit
-        fragColor = obj.baseColor;
-        return;
+        return obj.baseColor;
     }
 
     vec3 v = normalize(view.eyePos.xyz - vWorldPos);
@@ -52,8 +53,7 @@ void main()
         n = -n; // two-sided lighting for double-sided materials
     }
     if (shading == 3) { // Normals
-        fragColor = vec4(n * 0.5 + 0.5, obj.baseColor.a);
-        return;
+        return vec4(n * 0.5 + 0.5, obj.baseColor.a);
     }
     vec3 l = normalize(view.lightDir.xyz);
     vec3 h = normalize(l + v);
@@ -64,5 +64,23 @@ void main()
 
     vec3 lit = obj.baseColor.rgb * (ambient + diffuse) * view.lightColor.rgb
              + vec3(specular) * view.lightColor.rgb;
-    fragColor = vec4(lit, obj.baseColor.a);
+    return vec4(lit, obj.baseColor.a);
+}
+
+void main()
+{
+    // discard before shading so clipped fragments never reach the blend stage
+    for (int i = 0; i < view.clipCount.x; ++i)
+        if (dot(view.clip[i].xyz, vWorldPos) + view.clip[i].w < 0.0)
+            discard;
+    vec4 c = shadeColor();
+#ifdef MVX_OIT
+    float a = c.a;
+    float z = length(view.eyePos.xyz - vWorldPos);           // mm
+    float w = a * clamp(0.03 / (1e-5 + pow(z / 200.0, 4.0)), 1e-2, 3e3);
+    accumColor = vec4(c.rgb * a * w, a * w);                 // blended additively
+    coverage = vec4(a);                                      // c' = a + c * (1 - a)
+#else
+    fragColor = c;
+#endif
 }

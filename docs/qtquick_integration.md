@@ -42,7 +42,7 @@ composition cost shows up in profiles.
   Readback is not available in this mode.
 * The item's own colour texture is rendered into directly
   (`OffscreenTarget::wrap`, which adds an MVX-owned depth texture and the
-  clear/load render targets). `sampleCount` must be 1.
+  clear/load render targets). `RenderConfig::sampleCount` > 1 renders into multisampled textures owned by the item and resolves into the item texture.
 * Several `SceneWindow`s can show one `Session`. Each window builds its own
   `Engine` (they share the scene and `MeshLibrary`, not GPU caches).
 
@@ -77,7 +77,7 @@ view. Do not mutate the scene from other threads.
 
 ## Known limitations
 
-* No MSAA on the item (`sampleCount` = 1); no picking or mouse-ray API yet.
+* No picking from the item yet (`Engine::pick` cannot run inside a host frame).
 * `MeshView` supports primitives only; load other meshes through
   `Session::meshLibrary()` and `Session::scene()` directly.
 * `framesRendered` and `error` arrive via a queued call, so they trail the

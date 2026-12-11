@@ -85,6 +85,29 @@ Result<FrameStats> Engine::renderHosted(std::shared_ptr<const SceneRenderData> s
     return renderImpl(std::move(snapshot), camera, target, commandBuffer, options);
 }
 
+OitTargets* Engine::oitFor(const RenderTargetInfo& target)
+{
+    if (m_config.rendering.transparency != TransparencyMode::WeightedBlended)
+        return nullptr;
+    if (m_oit && m_oit->size() == target.size && m_oit->depth() == target.depth)
+        return m_oit.get();
+    m_oit.reset();
+    std::string why;
+    if (target.sampleCount != 1)
+        why = "the render target is multisampled";
+    else if (!target.depth)
+        why = "the render target does not expose its depth texture";
+    else if (auto r = OitTargets::create(*m_graphics, target.size, target.depth); r)
+        m_oit = std::move(r).value();
+    else
+        why = r.error().message;
+    if (!m_oit && !m_oitWarned) {
+        m_log.warning("weighted blended OIT unavailable (" + why + "); drawing translucent meshes sorted");
+        m_oitWarned = true;
+    }
+    return m_oit.get();
+}
+
 Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
                                       const RenderTargetInfo& target, QRhiCommandBuffer* hostCb,
                                       const RenderOptions& options)
@@ -122,6 +145,8 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
         cb = cbResult.value();
     }
 
+    OitTargets* oit = oitFor(target);
+
     FrameStats stats;
     stats.graphRecompiled = std::exchange(m_graphJustCompiled, false);
     const std::uint64_t uploadsBefore = m_meshCache->uploadCount();
@@ -135,7 +160,8 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
     QRhi* rhi = m_graphics->rhi();
     QRhiResourceUpdateBatch* updates = rhi->nextResourceUpdateBatch();
     FramePrepareContext prep(*m_graphics, updates, view, *m_meshCache, target.renderPassDescriptor, m_queues,
-                             frameIndex, m_log, stats, target.sampleCount);
+                             frameIndex, m_log, stats, target.sampleCount,
+                             oit ? oit->renderPassDescriptor() : nullptr);
     for (std::uint32_t index : m_renderers.drawOrder()) {
         prep.setCurrentRenderer(index);
         m_renderers.at(index)->prepare(m_renderScene, prep);
@@ -145,6 +171,7 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
 
     RenderPassContext passContext(*m_graphics, cb, view, target, m_renderers, m_queues, m_renderScene, frame, stats,
                                   m_compiled->viewColor(), m_compiled->viewDepth());
+    passContext.setOit(oit);
     executeRenderGraph(*m_compiled, passContext);
 
     if (target.sampleCount > 1) {
@@ -216,6 +243,7 @@ void Engine::releaseGpuResources()
     if (m_gpuReleased)
         return;
     m_picker.release();
+    m_oit.reset();
     m_meshCache->releaseAll();
     m_renderers.releaseAll(*m_graphics);
     m_gpuReleased = true;
