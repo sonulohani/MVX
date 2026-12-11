@@ -4,13 +4,13 @@ Three modules, each usable without the next:
 
 | Module | Needs a GPU | Contents |
 |---|---|---|
-| `MVX::Imaging` | no | `PatientFrame` (LPS/RAS) and `convert`, `VolumeGeometry`, `ImageVolume`, `VolumeLibrary`, `WindowLevel`, phantoms |
+| `MVX::Imaging` | no | `PatientFrame` (LPS/RAS) and `convert`, `VolumeGeometry`, `ImageVolume`, `VolumeLibrary`, `WindowLevel`, phantoms, `loadNrrd` |
 | `MVX::Volume` | yes | `VolumeComponent`, `volumeExtractor()`, `VolumeRenderer` (DVR, MIP, slices), `TransferFunction`, `SlicePlane` |
 | `MVX::Medical` | no | distances, angles, polygon areas, planes, ROI statistics, intensity profiles, threshold volumes, landmarks |
 
 Options: `MVX_BUILD_IMAGING`, `MVX_BUILD_VOLUME` (needs Imaging), `MVX_BUILD_MEDICAL`
 (needs Imaging); all default to ON. Loaders for DICOM and NIfTI are not part of this
-phase: build an `ImageVolume` from decoded voxels.
+phase: build an `ImageVolume` from decoded voxels. NRRD is the exception (below).
 
 ## Coordinates
 
@@ -29,6 +29,26 @@ Immutable, shared as `shared_ptr<const ImageVolume>`. Voxel types: `UInt8`, `Int
 `value = stored * slope + intercept` (Hounsfield units for CT). `create()` checks
 size, geometry and finiteness. `sample(patientPoint)` is a trilinear lookup in
 physical values (nullopt outside the box; the half-voxel margin clamps).
+
+## NRRD files
+
+`loadNrrd(path)` / `readNrrd(bytes)` (`<mvx/imaging/NrrdIo.hpp>`) read a 3D scalar
+volume from a [NRRD](https://teem.sourceforge.net/nrrd/format.html) file: `.nrrd` or a
+`.nhdr` header with one detached data file; `raw`, `gzip` and `ascii` encodings, both
+byte orders, `byte skip` / `line skip`, and the usual sample types. `space directions`
+and `space origin` become the `VolumeGeometry` (direction vectors are split into
+direction cosines and spacing; `left-posterior-superior` and `right-anterior-superior`
+spaces map to `PatientFrame::LPS` / `RAS`).
+
+uint8, int16, uint16 and float32 files keep their type. Anything else is converted to
+the smallest lossless voxel type: a CT stored as `double` Hounsfield units that are all
+integers becomes `Int16` (a quarter of the memory), otherwise `Float32`.
+
+The reader is self-contained: the gzip decoder is a small private DEFLATE
+implementation (CRC-32 and size are verified), so there is no zlib or ITK dependency.
+ITK's NRRD reader was the reference for the header semantics, but pulling in ITK for
+one file format would dominate the build. Not supported: bzip2/hex encodings, `data
+file` lists, data that is not three-dimensional.
 
 ## Rendering
 
@@ -83,3 +103,9 @@ values, so an ROI mean over bone in a CT is in HU and a threshold volume is in m
 
 `examples/volume_viewer` renders a phantom as DVR, MIP, axial and coronal slices into
 one PNG and prints an ROI mean and bone volume.
+
+`examples/nrrd_viewer` (needs `MVX_BUILD_QTQUICK`) loads `examples/assets/sample_volume.nrrd`
+on a worker thread and shows it in four `SceneWindow`s, each with its own `Session`: a 3D
+view (DVR with bone / soft-tissue / lung looks, or MIP) and the axial, coronal and sagittal
+slices with a shared crosshair. A slider under each slice scrolls it (the mouse wheel does too);
+two more set the window level and width. `mvx_example_nrrd_viewer [file.nrrd] [--grab out.png]`.
