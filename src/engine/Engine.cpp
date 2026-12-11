@@ -170,10 +170,52 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
     return stats;
 }
 
+Result<std::optional<Entity>> Engine::pick(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
+                                           const PickOptions& options)
+{
+    if (!snapshot)
+        return makeError(ErrorCode::InvalidArgument, "null snapshot");
+    if (m_gpuReleased)
+        return makeError(ErrorCode::NotInitialized, "GPU resources were released; call restoreGpuResources()");
+    if (!m_picker.isInitialized()) {
+        if (auto r = m_picker.initialize(*m_graphics); !r)
+            return r.error();
+    }
+    auto viewResult = RenderView::fromSnapshot(*snapshot, camera, options.viewport.width(), options.viewport.height(),
+                                               toMat4(m_graphics->clipSpaceCorrection()));
+    if (!viewResult)
+        return viewResult.error();
+    RenderView view = std::move(viewResult).value();
+    view.layerMask = options.layerMask;
+    view.clipPlaneCount = static_cast<int>(std::min<std::size_t>(options.clipPlanes.size(), RenderView::kMaxClipPlanes));
+    for (int i = 0; i < view.clipPlaneCount; ++i)
+        view.clipPlanes[i] = options.clipPlanes[static_cast<std::size_t>(i)];
+
+    auto cb = m_graphics->beginOffscreenFrame();
+    if (!cb)
+        return cb.error();
+    m_meshCache->beginFrame(m_frameIndex);
+    std::optional<Entity> hit;
+    bool completed = false;
+    auto recorded = m_picker.record(*m_meshCache, *snapshot, view, options.pixel, cb.value(),
+                                    [&](std::optional<Entity> e) {
+                                        hit = e;
+                                        completed = true;
+                                    });
+    if (auto end = m_graphics->endOffscreenFrame(); !end)
+        return end.error();
+    if (!recorded)
+        return recorded.error();
+    if (!completed)
+        return makeError(ErrorCode::Unsupported, "the pick readback did not complete");
+    return hit;
+}
+
 void Engine::releaseGpuResources()
 {
     if (m_gpuReleased)
         return;
+    m_picker.release();
     m_meshCache->releaseAll();
     m_renderers.releaseAll(*m_graphics);
     m_gpuReleased = true;

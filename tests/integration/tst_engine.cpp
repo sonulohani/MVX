@@ -657,6 +657,72 @@ private slots:
         QVERIFY2(edgePixels(smooth) > 40, "MSAA should produce blended edge pixels");
         QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
     }
+
+    void gpuPickingReturnsTheVisibleEntity()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        Rig rig;
+        EngineBuilder builder;
+        builder.addRenderer<MeshRenderer>();
+        QVERIFY(setupRig(rig, builder));
+        const Entity a = addCube(rig, "A", {});
+        const Entity b = addCube(rig, "B", {});
+        const Entity behind = addCube(rig, "Behind", {});
+        rig.scene.setLocalTransform(a, Transform::fromTranslation({-2.5, 0, 0}));
+        rig.scene.setLocalTransform(b, Transform::fromTranslation({2.5, 0, 0}));
+        rig.scene.setLocalTransform(behind, Transform::fromTranslation({2.5, 0, -6}));
+
+        auto pick = [&](int x, int y, std::uint32_t layers = 0xFFFFFFFFu, std::vector<ClipPlane> clip = {}) {
+            PickOptions o;
+            o.viewport = QSize(128, 128);
+            o.pixel = QPoint(x, y);
+            o.layerMask = layers;
+            o.clipPlanes = std::move(clip);
+            auto r = rig.engine->pick(rig.engine->extract(rig.scene), rig.camera, o);
+            if (!r.ok())
+                qWarning() << QString::fromStdString(r.error().message);
+            return r;
+        };
+        auto r = pick(30, 64);
+        QVERIFY(r.ok() && r.value().has_value());
+        QCOMPARE(*r.value(), a);
+        r = pick(100, 64);
+        QVERIFY(r.ok() && r.value().has_value());
+        QCOMPARE(*r.value(), b); // the nearer of the two cubes on that ray
+        r = pick(64, 64);
+        QVERIFY(r.ok());
+        QVERIFY2(!r.value().has_value(), "the gap between the cubes is empty");
+        r = pick(500, 64);
+        QVERIFY(r.ok() && !r.value().has_value()); // outside the viewport
+
+        // layers: put A on layer 2 and exclude it
+        QVERIFY(rig.scene.addComponent<RenderLayerComponent>(a, RenderLayerComponent{2u}));
+        r = pick(30, 64, 1u);
+        QVERIFY(r.ok() && !r.value().has_value());
+        r = pick(30, 64, 2u);
+        QVERIFY(r.ok() && r.value().has_value() && *r.value() == a);
+        // clipping removes A (keep x >= 0)
+        r = pick(30, 64, 0xFFFFFFFFu, {{{1, 0, 0}, 0.0f}});
+        QVERIFY(r.ok() && !r.value().has_value());
+
+        // vertical placement: the image's top row belongs to the entity with larger y
+        rig.scene.setLocalTransform(a, Transform::fromTranslation({0, 2.5, 0}));
+        rig.scene.setLocalTransform(b, Transform::fromTranslation({0, -2.5, 0}));
+        r = pick(64, 30);
+        QVERIFY(r.ok() && r.value().has_value());
+        QCOMPARE(*r.value(), a);
+        r = pick(64, 100);
+        QVERIFY(r.ok() && r.value().has_value());
+        QCOMPARE(*r.value(), b);
+
+        // what is picked is what is rendered
+        QImage img;
+        QVERIFY(renderToImage(rig, img).ok());
+        QVERIFY(!isBackground(img.pixelColor(64, 30)));
+        QVERIFY(!isBackground(img.pixelColor(64, 100)));
+        QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+    }
 };
 
 QTEST_MAIN(TstEngine)

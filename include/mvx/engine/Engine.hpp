@@ -8,6 +8,8 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
+#include <vector>
 
 #include <QImage>
 
@@ -16,6 +18,7 @@
 #include <mvx/geometry/MeshProvider.hpp>
 #include <mvx/graphics/GraphicsContext.hpp>
 #include <mvx/rendering/GpuMeshCache.hpp>
+#include <mvx/rendering/MeshPicker.hpp>
 #include <mvx/rendering/RenderGraph.hpp>
 #include <mvx/rendering/Renderer.hpp>
 #include <mvx/rendering/SceneExtractor.hpp>
@@ -43,6 +46,13 @@ struct RenderOptions {
 /// Thread affinity: all methods except extract() belong to the render-owning
 /// thread (the thread that built the engine, unless the host moves it). extract()
 /// must run on the thread that owns the Scene. See docs/threading_model.md.
+struct PickOptions {
+    QSize viewport;   ///< size of the view the pixel refers to (the size you render at)
+    QPoint pixel;     ///< top-left origin
+    std::uint32_t layerMask = 0xFFFFFFFFu;
+    std::vector<ClipPlane> clipPlanes;   ///< same meaning as RenderOptions::clipPlanes
+};
+
 class MVX_ENGINE_EXPORT Engine {
 public:
     ~Engine();
@@ -84,6 +94,13 @@ public:
                                                   const RenderTargetInfo& target, QRhiCommandBuffer* commandBuffer,
                                                   const RenderOptions& options = {});
 
+    /// GPU picking: the entity of the mesh visible at a pixel, or nullopt when
+    /// nothing is there. Runs a small engine-managed offscreen frame, so it is not
+    /// available while a host frame is being recorded (renderHosted); see MeshPicker
+    /// for the recording-level API.
+    [[nodiscard]] Result<std::optional<Entity>> pick(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
+                                                     const PickOptions& options);
+
     /// Releases GPU state (renderers, mesh cache) without touching CPU assets;
     /// call before the graphics device goes away or is recreated.
     void releaseGpuResources();
@@ -107,6 +124,7 @@ private:
     std::unique_ptr<GpuMeshCache> m_meshCache;
     RendererRegistry m_renderers;
     SceneExtractor m_extractor;
+    MeshPicker m_picker;   // after m_graphics: released before the context
     RenderScene m_renderScene;
     RenderQueueSet m_queues;
     std::shared_ptr<CompiledRenderGraph> m_compiled;

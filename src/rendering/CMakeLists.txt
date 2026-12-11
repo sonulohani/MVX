@@ -8,6 +8,7 @@ mvx_add_module(Rendering
         RenderPassContext.cpp
         Passes.cpp
         MeshRenderer.cpp
+        MeshPicker.cpp
     PUBLIC_LINK MVX::Scene MVX::Geometry MVX::Graphics)
 
 # Built-in shaders, embedded as Qt resources (":/mvx/shaders/...").
@@ -17,4 +18,4 @@ qt_add_shaders(mvx_rendering "mvx_mesh_shaders"
     NOGLSL NOHLSL NOMSL
     PREFIX "/mvx/shaders"
     BASE "${_sh}"
-    FILES "${_sh}/mesh.vert" "${_sh}/mesh.frag")
+    FILES "${_sh}/mesh.vert" "${_sh}/mesh.frag" "${_sh}/pick.vert" "${_sh}/pick.frag")
