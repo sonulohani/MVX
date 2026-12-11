@@ -35,5 +35,7 @@ sequenceDiagram
   (it calls `releaseResources`, then releases an *owned* context; a borrowed
   context is left untouched). Snapshots may outlive the engine; they hold no
   GPU resources.
-* The `SnapshotMailbox` (a `std::atomic<std::shared_ptr<const SceneSnapshot>>`
-  wrapper) is the only synchronisation primitive on the hot path.
+* A `SnapshotMailbox` (a `std::atomic<std::shared_ptr<const SceneSnapshot>>`
+  wrapper) is the intended hand-off primitive; it is **not implemented yet**.
+  Today the application passes `shared_ptr<const SceneSnapshot>` to
+  `Engine::renderSnapshot` itself.

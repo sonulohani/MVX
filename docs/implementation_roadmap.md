@@ -6,24 +6,29 @@ work lands.
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Architecture, evaluation, ADRs, roadmap | done |
-| 1 | CMake foundation, Core, graphics context (Vulkan QRhi), shaders, buffers/textures, offscreen target, frame, triangle, readback, tests | in this iteration |
-| 2 | Scene: EnTT, entities, components, hierarchy, transforms, mesh/camera/visibility, snapshot/extraction, tests | in this iteration |
-| 3 | Rendering foundation: render scene, renderer registry, queues, render graph, mesh renderer + material, custom component extraction, custom renderer/pass examples validated from a consumer | in this iteration |
+| 1 | CMake foundation, Core, graphics context (Vulkan QRhi), shaders, buffers/textures, offscreen target, frame, triangle, readback, tests | done |
+| 2 | Scene: EnTT, entities, components, hierarchy, transforms, mesh/camera/visibility, snapshot/extraction, tests | done |
+| 3 | Rendering foundation: render scene, renderer registry, queues, render graph, mesh renderer + material, custom component extraction, custom renderer/pass examples validated from a consumer | done |
 | 4 | Qt Quick: `QQuickRhiItem` `SceneWindow`, cameras, `OrbitCameraController`, `MeshView`, borrowed context, host-managed frames | planned |
 | 5 | Advanced mesh rendering: lighting variants, wireframe, MSAA resolve, layers, clipping, GPU picking, weighted-blended OIT | planned |
 | 6 | Medical: `Imaging`, `Volume` (3D textures, ray marching, transfer functions, window/level), MPR, GPU slicing, landmarks, measurements, LPS/RAS utilities | planned |
 | 7 | Depth peeling, A-buffer (capability gated), GPU CSG, large volumes, synchronized medical views, planning overlays | planned |
 | 8 | Profiling hooks, budgets and eviction, pipeline cache, pooling, incremental sync, async uploads, benchmarks, packaging, API freeze | planned |
 
-## Known simplifications in this iteration (honest list)
+## Known simplifications done (honest list)
 
 * `SceneExtractor` re-extracts the whole scene when the scene version changed
   (the change set exists and is exposed; consuming it for incremental extraction
   is Phase 8).
 * `sampleCount` must be 1 (no MSAA resolve yet).
-* Only the opaque queue, `OpaquePass` and `MeshRenderer` are built in; no
-  transparency, picking, volume or compute pass is provided yet (the graph
-  supports them).
+* Built in: `OpaquePass`, `TransparentPass` (alpha-blended meshes, back to front)
+  and `MeshRenderer`. No picking, volume or compute pass is provided yet (the
+  graph supports them). Only the view colour/depth attachments can be bound by
+  `beginRenderPass`; transient graph attachments are validated but not allocated.
+* The offscreen target uses a depth *texture* because QRhi never stores depth
+  renderbuffer contents between passes.
+* Install/export is supported (`MVX_INSTALL=ON`) but requires an installed EnTT;
+  a FetchContent copy cannot be exported.
 * Native Vulkan interop, Qt Quick, `Imaging`, `Volume`, `Picking`, `Medical`
   modules are designed but not built.
 * Resource budgets are tracked as estimates only.

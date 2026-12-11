@@ -27,7 +27,7 @@ classDiagram
 | Scope | Where | Mutable after build? |
 |---|---|---|
 | Initialization | `EngineConfig::graphics`, `resources`, renderer set | No (device-level choices) |
-| Runtime | `Engine::setRenderGraph`, `Engine::setMeshProvider`-style setters | Yes, on the render-owning thread |
+| Runtime | `Engine::setRenderGraph` (the mesh provider is fixed at build time via `EngineBuilder::setMeshProvider`) | Yes, on the render-owning thread |
 | Per view | `RenderView` (camera, viewport, layer mask, clear colour override) | Per call |
 | Per frame | `FrameInfo` (frame index, time, user data) | Per call |
 

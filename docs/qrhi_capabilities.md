@@ -39,8 +39,8 @@ GLSL 440 → `qsb --glsl "300 es,120,150" --hlsl 50 --msl 12` is Qt's usual
 recipe; for the Vulkan-first project we run `qsb` through `qt_add_shaders`
 with defaults (SPIR-V 100 + reflection). Shaders are embedded as resources
 (`:/mvx/shaders/...`) and loaded via `QShader::fromSerialized`. Custom shaders
-are provided by applications through the same loader (`IShaderProvider`
-planned; today `ShaderLoader::fromFile/fromResource`).
+are provided by applications through the same loader (a dedicated provider
+interface is not implemented; use `ShaderLoader::fromFile/fromResource`).
 
 ## 4. Architectural risks and contradictions found in the brief
 

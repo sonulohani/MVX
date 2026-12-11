@@ -8,8 +8,10 @@
   when no device/driver is available. Setting `MVX_REQUIRE_GPU=1` turns that
   skip into a failure (for GPU CI runners).
 * Validation: GPU tests enable `VK_LAYER_KHRONOS_validation` when present; any
-  validation message routed to the logger fails the test (`MVX_STRICT_VALIDATION`,
-  on by default in tests).
+  validation message fails the test: tests assert
+  `validationMessageCount() == 0` (`MVX_VERIFY_NO_VALIDATION_MESSAGES`). One Qt 6.12
+  internal warning (`VUID-VkImageCreateInfo-initialLayout-12478`, raised by QRhi's
+  own texture creation) is logged but deliberately not counted.
 * Integration tests act as a **separate consumer** of public headers: a custom
   component, extractor, renderer and render pass defined in the test, a replaced
   render graph, an externally created (borrowed) `QRhi`, two simultaneous
