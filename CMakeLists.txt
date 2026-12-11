@@ -22,18 +22,24 @@ option(MVX_FETCH_DEPENDENCIES
 option(MVX_INSTALL           "Generate install/export rules"
        ${PROJECT_IS_TOP_LEVEL})
 
-# MVX_BUILD_QTQUICK is optional. The others are reserved for later phases;
-# they are accepted so presets stay stable but do not build anything yet.
+# MVX_BUILD_QTQUICK is optional. PICKING is reserved for a later phase: it is
+# accepted so presets stay stable but builds nothing yet.
 option(MVX_BUILD_QTQUICK     "Build MVX::QtQuick (QQuickRhiItem integration; needs Qt Quick)" OFF)
-option(MVX_BUILD_VOLUME      "Build MVX::Volume (not implemented yet)"  OFF)
-option(MVX_BUILD_IMAGING     "Build MVX::Imaging (not implemented yet)" OFF)
+option(MVX_BUILD_IMAGING     "Build MVX::Imaging (image volumes, coordinate frames, CPU only)" ON)
+option(MVX_BUILD_VOLUME      "Build MVX::Volume (GPU volume rendering; needs Imaging)"         ON)
 option(MVX_BUILD_PICKING     "Build MVX::Picking (not implemented yet)" OFF)
-option(MVX_BUILD_MEDICAL     "Build MVX::Medical (not implemented yet)" OFF)
+option(MVX_BUILD_MEDICAL     "Build MVX::Medical (measurements; needs Imaging)"               ON)
 option(MVX_ENABLE_NATIVE_VULKAN_INTEROP "Native Vulkan interop (not implemented yet)" OFF)
 option(MVX_ENABLE_DICOM      "DICOM adapter (not implemented yet)"      OFF)
 option(MVX_ENABLE_NIFTI      "NIfTI adapter (not implemented yet)"      OFF)
 
-foreach(_opt VOLUME IMAGING PICKING MEDICAL)
+if(MVX_BUILD_VOLUME AND NOT MVX_BUILD_IMAGING)
+    message(FATAL_ERROR "MVX_BUILD_VOLUME requires MVX_BUILD_IMAGING")
+endif()
+if(MVX_BUILD_MEDICAL AND NOT MVX_BUILD_IMAGING)
+    message(FATAL_ERROR "MVX_BUILD_MEDICAL requires MVX_BUILD_IMAGING")
+endif()
+foreach(_opt PICKING)
     if(MVX_BUILD_${_opt})
         message(FATAL_ERROR "MVX_BUILD_${_opt} is not implemented yet (see docs/implementation_roadmap.md)")
     endif()
