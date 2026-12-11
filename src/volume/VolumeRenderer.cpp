@@ -1,0 +1,417 @@
+// Copyright (c) 2026 Sonu Lohani <sonulohani@gmail.com>
+// SPDX-License-Identifier: MIT
+//
+// This file is part of MVX and is licensed under the MIT License.
+// See the LICENSE file in the project root for the full license text.
+
+#include <mvx/volume/VolumeRenderer.hpp>
+
+#include <algorithm>
+#include <bit>
+#include <cstring>
+#include <functional>
+#include <string_view>
+#include <unordered_map>
+
+#include <mvx/graphics/ShaderLoader.hpp>
+
+namespace mvx {
+
+namespace {
+
+struct VolumeUbo {
+    float viewProj[16];
+    float texToWorld[16];
+    float gradToWorld[16];
+    float eyeTex[4];
+    float lightDir[4];
+    float encoding[4];
+    float params[4];
+    float extentMm[4];
+    float invDims[4];
+    float plane[4];
+};
+
+struct GpuVolume {
+    RhiPtr<QRhiTexture> texture;
+    std::uint64_t revision = 0;
+    std::uint64_t lastUsed = 0;
+    std::int64_t bytes = 0;
+};
+
+struct DrawSlot {
+    RhiPtr<QRhiTexture> lut;
+    std::size_t lutHash = 0;
+    RhiPtr<QRhiShaderResourceBindings> srb;
+    const QRhiTexture* boundVolume = nullptr;
+    const QRhiTexture* boundLut = nullptr;
+    const QRhiBuffer* boundUbo = nullptr;
+};
+
+struct PipelineKey {
+    bool depthTest;
+    int samples;
+    QRhiRenderPassDescriptor* rp;
+    friend bool operator==(const PipelineKey&, const PipelineKey&) = default;
+};
+struct PipelineKeyHash {
+    std::size_t operator()(const PipelineKey& k) const noexcept
+    {
+        return std::hash<const void*>{}(k.rp) * 31 + static_cast<std::size_t>(k.samples) * 7 + (k.depthTest ? 1 : 0);
+    }
+};
+
+struct Draw {
+    QRhiGraphicsPipeline* pipeline = nullptr;
+    std::size_t slot = 0;
+    quint32 dynamicOffset = 0;
+};
+
+void copy(float* dst, const Mat4& m)
+{
+    for (int i = 0; i < 16; ++i)
+        dst[i] = static_cast<float>(m.m[static_cast<std::size_t>(i)]);
+}
+
+QRhiTexture::Format textureFormat(VoxelType t)
+{
+    switch (t) {
+    case VoxelType::UInt8: return QRhiTexture::R8;
+    case VoxelType::Int16:
+    case VoxelType::UInt16: return QRhiTexture::R16;
+    case VoxelType::Float32: return QRhiTexture::R32F;
+    }
+    return QRhiTexture::R8;
+}
+
+} // namespace
+
+struct VolumeRenderer::Impl {
+    std::shared_ptr<IVolumeProvider> provider;
+    QShader vs, fs;
+    RhiPtr<QRhiBuffer> ubo;
+    RhiPtr<QRhiSampler> sampler;
+    quint32 stride = 0;
+    std::uint32_t capacity = 0;
+    std::unordered_map<VolumeHandle, GpuVolume> volumes;
+    std::vector<DrawSlot> drawSlots;
+    std::vector<Draw> draws;
+    std::unordered_map<PipelineKey, RhiPtr<QRhiGraphicsPipeline>, PipelineKeyHash> pipelines;
+    std::uint64_t uploads = 0;
+    bool ready = false;
+
+    bool growUbo(QRhi* rhi, std::uint32_t cap)
+    {
+        ubo = adopt(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, stride * cap));
+        if (!ubo->create())
+            return false;
+        capacity = cap;
+        return true; // drawSlots notice the new buffer and rebuild their bindings
+    }
+
+    GpuVolume* residentVolume(GraphicsContext& gfx, VolumeHandle handle, const ImageVolume& vol,
+                              std::uint64_t revision, std::uint64_t frame, QRhiResourceUpdateBatch* up)
+    {
+        auto it = volumes.find(handle);
+        if (it != volumes.end() && it->second.revision == revision) {
+            it->second.lastUsed = frame;
+            return &it->second;
+        }
+        QRhi* rhi = gfx.rhi();
+        const auto& g = vol.geometry();
+        const QRhiTexture::Format fmt = textureFormat(vol.type());
+        if (!rhi->isTextureFormatSupported(fmt)) {
+            gfx.log().error("VolumeRenderer: the device cannot sample this voxel format");
+            return nullptr;
+        }
+        auto tex = adopt(rhi->newTexture(fmt, g.dims[0], g.dims[1], g.dims[2], 1, QRhiTexture::ThreeDimensional));
+        if (!tex->create()) {
+            gfx.log().error("VolumeRenderer: 3D texture creation failed (volume too large for this device?)");
+            return nullptr;
+        }
+        // One upload entry per depth slice; Int16 is biased to unsigned so R16 normalises it.
+        const std::size_t sliceVoxels = static_cast<std::size_t>(g.dims[0]) * static_cast<std::size_t>(g.dims[1]);
+        const std::size_t bpv = bytesPerVoxel(vol.type());
+        const auto bytes = vol.bytes();
+        QRhiTextureUploadDescription desc;
+        QList<QRhiTextureUploadEntry> entries;
+        entries.reserve(g.dims[2]);
+        for (int z = 0; z < g.dims[2]; ++z) {
+            const std::byte* src = bytes.data() + static_cast<std::size_t>(z) * sliceVoxels * bpv;
+            QByteArray slice(reinterpret_cast<const char*>(src), static_cast<qsizetype>(sliceVoxels * bpv));
+            if (vol.type() == VoxelType::Int16) {
+                auto* p = reinterpret_cast<std::uint16_t*>(slice.data());
+                for (std::size_t i = 0; i < sliceVoxels; ++i)
+                    p[i] = static_cast<std::uint16_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(p[i])) + 32768);
+            }
+            entries.append(QRhiTextureUploadEntry(z, 0, QRhiTextureSubresourceUploadDescription(slice)));
+        }
+        desc.setEntries(entries.cbegin(), entries.cend());
+        up->uploadTexture(tex.get(), desc);
+
+        GpuVolume& gv = volumes[handle];
+        if (gv.bytes)
+            gfx.trackAllocation(-gv.bytes);
+        gv.texture = std::move(tex);
+        gv.revision = revision;
+        gv.lastUsed = frame;
+        gv.bytes = vol.byteSize();
+        gfx.trackAllocation(gv.bytes);
+        ++uploads;
+        return &gv;
+    }
+
+    DrawSlot& slotFor(GraphicsContext& gfx, std::size_t index, QRhiTexture* volume)
+    {
+        QRhi* rhi = gfx.rhi();
+        if (index >= drawSlots.size())
+            drawSlots.resize(index + 1);
+        DrawSlot& s = drawSlots[index];
+        if (!s.lut) {
+            s.lut = adopt(rhi->newTexture(QRhiTexture::RGBA8, QSize(TransferFunction::kLutSize, 1), 1));
+            s.lut->create();
+            s.lutHash = 0;
+        }
+        if (!s.srb)
+            s.srb = adopt(rhi->newShaderResourceBindings());
+        if (s.boundVolume != volume || s.boundLut != s.lut.get() || s.boundUbo != ubo.get()) {
+            const auto frag = QRhiShaderResourceBinding::FragmentStage;
+            s.srb->setBindings({QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(
+                                    0, QRhiShaderResourceBinding::VertexStage | frag, ubo.get(), sizeof(VolumeUbo)),
+                                QRhiShaderResourceBinding::sampledTexture(1, frag, volume, sampler.get()),
+                                QRhiShaderResourceBinding::sampledTexture(2, frag, s.lut.get(), sampler.get())});
+            s.srb->create();
+            s.boundVolume = volume;
+            s.boundLut = s.lut.get();
+            s.boundUbo = ubo.get();
+        }
+        return s;
+    }
+
+    QRhiGraphicsPipeline* pipelineFor(GraphicsContext& gfx, const PipelineKey& key, QRhiShaderResourceBindings* srb)
+    {
+        if (auto it = pipelines.find(key); it != pipelines.end())
+            return it->second.get();
+        auto p = adopt(gfx.rhi()->newGraphicsPipeline());
+        p->setShaderStages({{QRhiShaderStage::Vertex, vs}, {QRhiShaderStage::Fragment, fs}});
+        p->setVertexInputLayout({});
+        p->setSampleCount(key.samples);
+        p->setTopology(QRhiGraphicsPipeline::Triangles);
+        p->setCullMode(QRhiGraphicsPipeline::None); // the shader keeps only the entry face
+        p->setDepthTest(key.depthTest);
+        p->setDepthWrite(false);
+        p->setDepthOp(QRhiGraphicsPipeline::LessOrEqual);
+        QRhiGraphicsPipeline::TargetBlend blend; // premultiplied alpha
+        blend.enable = true;
+        blend.srcColor = blend.srcAlpha = QRhiGraphicsPipeline::One;
+        blend.dstColor = blend.dstAlpha = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+        p->setTargetBlends({blend});
+        p->setShaderResourceBindings(srb);
+        p->setRenderPassDescriptor(key.rp);
+        if (!p->create()) {
+            gfx.log().error("VolumeRenderer: graphics pipeline creation failed");
+            return nullptr;
+        }
+        QRhiGraphicsPipeline* raw = p.get();
+        pipelines.emplace(key, std::move(p));
+        return raw;
+    }
+};
+
+VolumeRenderer::VolumeRenderer(std::shared_ptr<IVolumeProvider> provider) : d(std::make_unique<Impl>())
+{
+    d->provider = std::move(provider);
+}
+VolumeRenderer::~VolumeRenderer() = default;
+
+std::uint64_t VolumeRenderer::textureUploads() const noexcept { return d->uploads; }
+std::size_t VolumeRenderer::residentVolumes() const noexcept { return d->volumes.size(); }
+
+void VolumeRenderer::initialize(GraphicsContext& gfx)
+{
+    auto vs = loadShader(":/mvx/shaders/volume.vert.qsb");
+    auto fs = loadShader(":/mvx/shaders/volume.frag.qsb");
+    if (!vs || !fs) {
+        gfx.log().error("VolumeRenderer: built-in shaders are missing from the build");
+        return;
+    }
+    d->vs = vs.value();
+    d->fs = fs.value();
+    QRhi* rhi = gfx.rhi();
+    const int align = rhi->ubufAlignment();
+    d->stride = static_cast<quint32>((sizeof(VolumeUbo) + align - 1) / align * align);
+    d->sampler = adopt(rhi->newSampler(QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::None,
+                                       QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));
+    if (!d->sampler->create())
+        return;
+    d->ready = d->growUbo(rhi, 8);
+}
+
+void VolumeRenderer::releaseResources(GraphicsContext& gfx)
+{
+    for (auto& [h, v] : d->volumes)
+        gfx.trackAllocation(-v.bytes);
+    d->volumes.clear();
+    d->pipelines.clear();
+    d->drawSlots.clear();
+    d->draws.clear();
+    d->sampler.reset();
+    d->ubo.reset();
+    d->ready = false;
+}
+
+void VolumeRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
+{
+    d->draws.clear();
+    if (!d->ready || !d->provider)
+        return;
+    const auto& items = scene.items<VolumeItem>();
+    GraphicsContext& gfx = ctx.graphics();
+    const RenderView& view = ctx.view();
+    const std::uint64_t frame = ctx.frameIndex();
+
+    // evict volumes that have not been drawn for a long time (removed or hidden)
+    for (auto it = d->volumes.begin(); it != d->volumes.end();) {
+        if (frame > it->second.lastUsed + 600) {
+            gfx.trackAllocation(-it->second.bytes);
+            it = d->volumes.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    std::vector<const VolumeItem*> eligible;
+    for (const VolumeItem& item : items)
+        if ((item.layerMask & view.layerMask) != 0)
+            eligible.push_back(&item);
+    if (eligible.empty())
+        return;
+    if (eligible.size() > d->capacity &&
+        !d->growUbo(gfx.rhi(), static_cast<std::uint32_t>(std::max<std::size_t>(eligible.size(), d->capacity * 2)))) {
+        gfx.log().error("VolumeRenderer: cannot grow the uniform buffer");
+        return;
+    }
+
+    QRhiResourceUpdateBatch* up = ctx.updates();
+    for (const VolumeItem* item : eligible) {
+        const auto vol = d->provider->volume(item->volume);
+        if (!vol)
+            continue;
+        GpuVolume* gv = d->residentVolume(gfx, item->volume, *vol, d->provider->revision(item->volume), frame, up);
+        if (!gv)
+            continue;
+
+        const VolumeGeometry& g = vol->geometry();
+        const auto texToPatient = inverse(g.patientToTextureMatrix());
+        if (!texToPatient)
+            continue;
+        const Mat4 texToWorld = item->world * *texToPatient;
+        const auto worldToTex = inverse(texToWorld);
+        if (!worldToTex)
+            continue; // degenerate entity transform
+
+        const std::size_t drawIndex = d->draws.size();
+        DrawSlot& slot = d->slotFor(gfx, drawIndex, gv->texture.get());
+
+        // transfer function
+        const auto* lutBytes = reinterpret_cast<const char*>(item->lut.data());
+        const std::size_t lutSize = sizeof(item->lut);
+        const std::size_t hash = std::hash<std::string_view>{}(std::string_view(lutBytes, lutSize));
+        if (hash != slot.lutHash) {
+            QRhiTextureSubresourceUploadDescription sub(lutBytes, static_cast<quint32>(lutSize));
+            up->uploadTexture(slot.lut.get(), QRhiTextureUploadDescription({0, 0, sub}));
+            slot.lutHash = hash;
+        }
+
+        const Vec3 eyeTex = transformPoint(*worldToTex, view.cameraPosition);
+        const double margin = 1e-4;
+        const bool inside = eyeTex.x > margin && eyeTex.x < 1 - margin && eyeTex.y > margin && eyeTex.y < 1 - margin &&
+                            eyeTex.z > margin && eyeTex.z < 1 - margin;
+
+        const auto enc = vol->textureEncoding();
+        const double A = enc.scale * vol->rescaleSlope();
+        const double B = enc.offset * vol->rescaleSlope() + vol->rescaleIntercept();
+        const double low = item->window.low();
+        const double width = std::max(item->window.high() - low, 1e-3);
+
+        const Vec3 ext = g.extentMm();
+        const double minSpacing = std::min({g.spacing.x, g.spacing.y, g.spacing.z});
+        double step = item->sampleDistanceMm > 0 ? item->sampleDistanceMm : 0.5 * minSpacing;
+        step = std::max(step, length(ext) / 3500.0); // bounded ray length in the shader loop
+
+        VolumeUbo u{};
+        std::memcpy(u.viewProj, view.viewProjection.m.data(), sizeof(u.viewProj));
+        copy(u.texToWorld, texToWorld);
+        Mat4 grad; // inverse transpose of the linear part of texToWorld
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c)
+                grad.at(r, c) = worldToTex->at(c, r);
+        copy(u.gradToWorld, grad);
+        u.eyeTex[0] = static_cast<float>(eyeTex.x);
+        u.eyeTex[1] = static_cast<float>(eyeTex.y);
+        u.eyeTex[2] = static_cast<float>(eyeTex.z);
+        u.eyeTex[3] = inside ? 1.0f : 0.0f;
+        u.lightDir[0] = view.lighting.directionToLight.x;
+        u.lightDir[1] = view.lighting.directionToLight.y;
+        u.lightDir[2] = view.lighting.directionToLight.z;
+        u.encoding[0] = static_cast<float>(A / width);
+        u.encoding[1] = static_cast<float>((B - low) / width);
+        u.params[0] = static_cast<float>(step);
+        u.params[1] = static_cast<float>(minSpacing);
+        u.params[2] = item->opacityScale;
+        u.params[3] = static_cast<float>(static_cast<int>(item->mode));
+        u.extentMm[0] = static_cast<float>(ext.x);
+        u.extentMm[1] = static_cast<float>(ext.y);
+        u.extentMm[2] = static_cast<float>(ext.z);
+        u.invDims[0] = 1.0f / g.dims[0];
+        u.invDims[1] = 1.0f / g.dims[1];
+        u.invDims[2] = 1.0f / g.dims[2];
+        u.invDims[3] = item->shaded ? 1.0f : 0.0f;
+        // slice plane in texture space: n_tex = A^T n, dot(n_tex, tex) = dot(n, point - c)
+        const Vec3 n = normalized(item->slice.normal);
+        const Vec3 c0{texToPatient->at(0, 3), texToPatient->at(1, 3), texToPatient->at(2, 3)};
+        Vec3 nTex;
+        nTex.x = texToPatient->at(0, 0) * n.x + texToPatient->at(1, 0) * n.y + texToPatient->at(2, 0) * n.z;
+        nTex.y = texToPatient->at(0, 1) * n.x + texToPatient->at(1, 1) * n.y + texToPatient->at(2, 1) * n.z;
+        nTex.z = texToPatient->at(0, 2) * n.x + texToPatient->at(1, 2) * n.y + texToPatient->at(2, 2) * n.z;
+        u.plane[0] = static_cast<float>(nTex.x);
+        u.plane[1] = static_cast<float>(nTex.y);
+        u.plane[2] = static_cast<float>(nTex.z);
+        u.plane[3] = static_cast<float>(dot(n, item->slice.point - c0));
+
+        const quint32 offset = static_cast<quint32>(drawIndex) * d->stride;
+        up->updateDynamicBuffer(d->ubo.get(), offset, sizeof(VolumeUbo), &u);
+
+        const PipelineKey key{!inside, ctx.sampleCount(), ctx.renderPassDescriptor()};
+        QRhiGraphicsPipeline* pipeline = d->pipelineFor(gfx, key, slot.srb.get());
+        if (!pipeline)
+            continue;
+        d->draws.push_back({pipeline, drawIndex, offset});
+
+        const Vec3 centreWorld = transformPoint(texToWorld, {0.5, 0.5, 0.5});
+        const std::uint32_t layer =
+            item->layerMask ? static_cast<std::uint32_t>(std::countr_zero(item->layerMask)) : 0u;
+        ctx.submit(categories::Transparent,
+                   sortkey::transparent(layer, item->priority, view.normalizedDepth(centreWorld)),
+                   static_cast<std::uint32_t>(drawIndex));
+    }
+}
+
+void VolumeRenderer::render(RenderContext& ctx, const RenderQueue& queue)
+{
+    QRhiCommandBuffer* cb = ctx.commandBuffer();
+    QRhiGraphicsPipeline* bound = nullptr;
+    for (const RenderQueueEntry& e : queue.entries()) {
+        const Draw& draw = d->draws[e.payload];
+        if (draw.pipeline != bound) {
+            cb->setGraphicsPipeline(draw.pipeline);
+            bound = draw.pipeline;
+        }
+        const QRhiCommandBuffer::DynamicOffset dyn{0, draw.dynamicOffset};
+        cb->setShaderResources(d->drawSlots[draw.slot].srb.get(), 1, &dyn);
+        cb->draw(36);
+        ctx.countDraw();
+    }
+}
+
+} // namespace mvx
