@@ -7,6 +7,9 @@
 #include <mvx/qtquick/MeshView.hpp>
 
 #include <algorithm>
+#include <utility>
+
+#include <QUrl>
 
 namespace mvx::qtquick {
 
@@ -72,13 +75,38 @@ void MeshView::rebuildMesh()
     if (!m_session || m_entity.isNull())
         return;
     auto& library = *m_session->meshLibrary();
-    auto added = library.add(makeShapeMesh(m_shape, m_size));
+    TriangleMesh mesh;
+    if (m_loaded) {
+        mesh = withNormals(*m_loaded, static_cast<mvx::NormalMode>(m_normalMode), m_creaseAngle);
+    } else {
+        mesh = makeShapeMesh(m_shape, m_size);
+    }
+    const BoundingSphere bounds = mesh.boundingSphere();
+    m_boundsCenter = QVector3D(float(bounds.center.x), float(bounds.center.y), float(bounds.center.z));
+    m_boundsRadius = bounds.radius;
+    auto added = library.add(std::move(mesh));
     if (!added)
         return;
     const MeshHandle old = std::exchange(m_mesh, added.value());
     m_session->scene().addComponent<MeshComponent>(m_entity, MeshComponent{m_mesh});
     if (library.contains(old))
         (void)library.remove(old);
+}
+
+void MeshView::loadSource()
+{
+    m_loaded.reset();
+    m_error.clear();
+    if (m_source.isEmpty())
+        return;
+    // Accept file: URLs and bare paths.
+    const QString path = m_source.isLocalFile() ? m_source.toLocalFile() : m_source.toString();
+    auto loaded = loadStl(path.toUtf8().toStdString());
+    if (!loaded) {
+        m_error = QString::fromStdString(loaded.error().message);
+        return;
+    }
+    m_loaded = std::make_shared<const TriangleMesh>(std::move(loaded).value());
 }
 
 void MeshView::writeMaterial()
@@ -107,6 +135,43 @@ void MeshView::setShape(Shape shape)
         return;
     m_shape = shape;
     if (m_session && !m_entity.isNull()) {
+        rebuildMesh();
+        m_session->notifyChanged();
+    }
+    emit changed();
+}
+
+void MeshView::setSource(const QUrl& source)
+{
+    if (source == m_source)
+        return;
+    m_source = source;
+    loadSource();
+    if (m_session && !m_entity.isNull()) {
+        rebuildMesh();
+        m_session->notifyChanged();
+    }
+    emit changed();
+}
+
+void MeshView::setNormalMode(NormalMode mode)
+{
+    if (mode == m_normalMode)
+        return;
+    m_normalMode = mode;
+    if (m_loaded && m_session && !m_entity.isNull()) {
+        rebuildMesh();
+        m_session->notifyChanged();
+    }
+    emit changed();
+}
+
+void MeshView::setCreaseAngle(double degrees)
+{
+    if (degrees == m_creaseAngle)
+        return;
+    m_creaseAngle = degrees;
+    if (m_loaded && m_normalMode == NormalMode::FaceVertex && m_session && !m_entity.isNull()) {
         rebuildMesh();
         m_session->notifyChanged();
     }

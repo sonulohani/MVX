@@ -76,3 +76,6 @@ CMakeUserPresets.json
 .vscode/
 .idea/
 .serena/
+
+#qt
+.qtcreator/

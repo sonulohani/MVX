@@ -9,20 +9,31 @@
 #include <QColor>
 #include <QObject>
 #include <QPointer>
+#include <QString>
+#include <QUrl>
 #include <QVector3D>
 
+#include <memory>
+
+#include <mvx/geometry/MeshIo.hpp>
 #include <mvx/qtquick/Export.hpp>
 #include <mvx/qtquick/Session.hpp>
 
 namespace mvx::qtquick {
 
-/// A QML-declarable primitive mesh. It is a thin front end: it owns one scene
+/// A QML-declarable mesh: a primitive, or an STL file when `source` is set. It is a thin front end: it owns one scene
 /// entity (and its mesh in the session's library) and writes components when
 /// its properties change. It never touches GPU objects.
 class MVX_QTQUICK_EXPORT MeshView : public QObject {
     Q_OBJECT
     Q_PROPERTY(mvx::qtquick::Session* session READ session WRITE setSession NOTIFY sessionChanged)
     Q_PROPERTY(Shape shape READ shape WRITE setShape NOTIFY changed)
+    Q_PROPERTY(QUrl source READ source WRITE setSource NOTIFY changed)
+    Q_PROPERTY(NormalMode normalMode READ normalMode WRITE setNormalMode NOTIFY changed)
+    Q_PROPERTY(double creaseAngle READ creaseAngle WRITE setCreaseAngle NOTIFY changed)
+    Q_PROPERTY(QString error READ error NOTIFY changed)
+    Q_PROPERTY(QVector3D boundsCenter READ boundsCenter NOTIFY changed)
+    Q_PROPERTY(double boundsRadius READ boundsRadius NOTIFY changed)
     Q_PROPERTY(QVector3D size READ size WRITE setSize NOTIFY changed)
     Q_PROPERTY(QVector3D position READ position WRITE setPosition NOTIFY changed)
     Q_PROPERTY(QColor color READ color WRITE setColor NOTIFY changed)
@@ -34,6 +45,12 @@ public:
     enum class Shape { Box, Sphere, Cylinder };
     Q_ENUM(Shape)
 
+    /// Normal generation for `source` meshes (primitives keep their own normals).
+    /// Vertex: smooth per shared vertex. Face: flat per triangle. FaceVertex:
+    /// per triangle corner, smooth across edges flatter than `creaseAngle`.
+    enum class NormalMode { Vertex, Face, FaceVertex };
+    Q_ENUM(NormalMode)
+
     explicit MeshView(QObject* parent = nullptr);
     ~MeshView() override;
 
@@ -41,6 +58,20 @@ public:
     void setSession(Session* session);
     [[nodiscard]] Shape shape() const noexcept { return m_shape; }
     void setShape(Shape shape);
+    /// A local file (file: URL or plain path) in binary or ASCII STL
+    /// format. An empty URL selects `shape` again.
+    [[nodiscard]] QUrl source() const noexcept { return m_source; }
+    void setSource(const QUrl& source);
+    [[nodiscard]] NormalMode normalMode() const noexcept { return m_normalMode; }
+    void setNormalMode(NormalMode mode);
+    [[nodiscard]] double creaseAngle() const noexcept { return m_creaseAngle; }
+    void setCreaseAngle(double degrees);
+    /// Last load failure, empty when the source loaded (or none is set).
+    [[nodiscard]] QString error() const { return m_error; }
+    /// Local-space bounds of the current mesh, for framing a camera.
+    [[nodiscard]] QVector3D boundsCenter() const noexcept { return m_boundsCenter; }
+    [[nodiscard]] double boundsRadius() const noexcept { return m_boundsRadius; }
+
     [[nodiscard]] QVector3D size() const noexcept { return m_size; }
     void setSize(const QVector3D& size);
     [[nodiscard]] QVector3D position() const noexcept { return m_position; }
@@ -65,12 +96,20 @@ private:
     void attach();
     void detach();
     void rebuildMesh();
+    void loadSource();
     void writeMaterial();
     void writeTransform();
 
     QPointer<Session> m_session;
     Entity m_entity;
     MeshHandle m_mesh;
+    QUrl m_source;
+    std::shared_ptr<const TriangleMesh> m_loaded; ///< STL triangle soup, normals not yet generated
+    QString m_error;
+    QVector3D m_boundsCenter;
+    double m_boundsRadius = 0;
+    NormalMode m_normalMode = NormalMode::Vertex;
+    double m_creaseAngle = 40.0;
     Shape m_shape = Shape::Box;
     QVector3D m_size{10, 10, 10};
     QVector3D m_position;

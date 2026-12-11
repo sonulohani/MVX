@@ -8,6 +8,9 @@
 
 #include <thread>
 
+#include <fstream>
+
+#include <mvx/geometry/MeshIo.hpp>
 #include <mvx/geometry/MeshProvider.hpp>
 
 using namespace mvx;
@@ -145,6 +148,73 @@ private slots:
             QVERIFY(lib.update(h, std::make_shared<const TriangleMesh>(primitives::makeBox({1.0 + i, 1, 1}))).ok());
         stop = true;
         reader.join();
+    }
+
+    void normalModesOnABox()
+    {
+        // A box soup: 12 triangles, 36 unwelded vertices, 8 distinct corners.
+        TriangleMesh soup = primitives::makeBox({2, 2, 2});
+        TriangleMesh unindexed;
+        for (auto i : soup.indices) {
+            unindexed.positions.push_back(soup.positions[i]);
+            unindexed.indices.push_back(std::uint32_t(unindexed.indices.size()));
+        }
+        QCOMPARE(weldVertices(unindexed).positions.size(), std::size_t(8));
+
+        const TriangleMesh vertex = withNormals(unindexed, NormalMode::Vertex);
+        QCOMPARE(vertex.positions.size(), std::size_t(8));
+        QVERIFY(vertex.validate().ok());
+        // A corner normal is shared by three faces, so no component is zero.
+        for (const auto& n : vertex.normals)
+            QVERIFY(std::abs(n.x) > 0.1f && std::abs(n.y) > 0.1f && std::abs(n.z) > 0.1f);
+
+        const TriangleMesh face = withNormals(unindexed, NormalMode::Face);
+        QCOMPARE(face.positions.size(), std::size_t(36));
+        for (const auto& n : face.normals) {
+            const float m = std::max({std::abs(n.x), std::abs(n.y), std::abs(n.z)});
+            QVERIFY(qFuzzyCompare(m, 1.0f)); // axis aligned
+        }
+
+        // 90 degree edges are sharper than the 40 degree crease: same as Face.
+        const TriangleMesh sharp = withNormals(unindexed, NormalMode::FaceVertex, 40.0);
+        QCOMPARE(sharp.normals, face.normals);
+        // With a crease above 90 degrees the edges smooth out like Vertex normals.
+        const TriangleMesh smooth = withNormals(unindexed, NormalMode::FaceVertex, 100.0);
+        QCOMPARE(smooth.positions.size(), std::size_t(36));
+        for (const auto& n : smooth.normals)
+            QVERIFY(std::abs(n.x) > 0.1f && std::abs(n.y) > 0.1f && std::abs(n.z) > 0.1f);
+    }
+
+    void loadsBinaryAndAsciiStl()
+    {
+        const QString dir = QDir::tempPath();
+        const std::string bin = (dir + "/mvx_test_bin.stl").toStdString();
+        const std::string txt = (dir + "/mvx_test_ascii.stl").toStdString();
+        {
+            std::ofstream f(bin, std::ios::binary);
+            const char header[80] = {};
+            f.write(header, 80);
+            const std::uint32_t count = 1;
+            f.write(reinterpret_cast<const char*>(&count), 4);
+            const float tri[12] = {0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0};
+            f.write(reinterpret_cast<const char*>(tri), sizeof tri);
+            const std::uint16_t attr = 0;
+            f.write(reinterpret_cast<const char*>(&attr), 2);
+        }
+        {
+            std::ofstream f(txt);
+            f << "solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\n"
+                 "endloop\nendfacet\nendsolid t\n";
+        }
+        const auto b = loadStl(bin);
+        QVERIFY(b.ok());
+        QCOMPARE(b->triangleCount(), std::size_t(1));
+        QCOMPARE(b->positions[1].x, 1.0f);
+        const auto a = loadStl(txt);
+        QVERIFY(a.ok());
+        QCOMPARE(a->triangleCount(), std::size_t(1));
+        QCOMPARE(a->positions[2].y, 1.0f);
+        QVERIFY(!loadStl((dir + "/mvx_does_not_exist.stl").toStdString()).ok());
     }
 };
 
