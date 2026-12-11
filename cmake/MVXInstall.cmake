@@ -7,8 +7,9 @@ include(CMakePackageConfigHelpers)
 # of any export set.
 get_target_property(_entt_imported EnTT::EnTT IMPORTED)
 if(NOT _entt_imported)
-    message(FATAL_ERROR "MVX_INSTALL=ON needs an installed EnTT (find_package). The "
-        "FetchContent copy cannot be exported; install EnTT first or set MVX_INSTALL=OFF.")
+    message(STATUS "MVX: install rules skipped (EnTT comes from FetchContent and cannot be exported; "
+        "install EnTT and use find_package to enable them)")
+    return()
 endif()
 
 set(MVX_INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/MVX")
