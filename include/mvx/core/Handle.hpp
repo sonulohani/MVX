@@ -31,6 +31,7 @@ struct Handle {
 
 struct MeshTag {};
 struct VolumeTag {};
+struct BrickedVolumeTag {};
 struct MaterialTag {};
 struct TextureTag {};
 struct BufferTag {};
@@ -40,6 +41,7 @@ struct RenderTargetTag {};
 
 using MeshHandle = Handle<MeshTag>;
 using VolumeHandle = Handle<VolumeTag>;
+using BrickedVolumeHandle = Handle<BrickedVolumeTag>;
 using MaterialHandle = Handle<MaterialTag>;
 using TextureHandle = Handle<TextureTag>;
 using BufferHandle = Handle<BufferTag>;

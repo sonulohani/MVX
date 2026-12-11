@@ -29,7 +29,8 @@ struct MVX_IMAGING_EXPORT VolumeGeometry {
     PatientFrame frame = PatientFrame::LPS;
 
     /// Positive dims and spacing, orthonormal and right-handed direction cosines.
-    [[nodiscard]] Result<void> validate() const;
+    /// `maxVoxels` bounds the grid for volumes held in memory; streamed volumes pass a larger limit.
+    [[nodiscard]] Result<void> validate(std::uint64_t maxVoxels = (1ull << 32)) const;
 
     [[nodiscard]] std::uint64_t voxelCount() const noexcept
     {

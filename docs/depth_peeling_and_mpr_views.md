@@ -45,10 +45,10 @@ polylines (`addPolyline`) and planning guides. One instanced draw per overlay en
 `VolumeRenderer` box-averages a volume down by the smallest integer factor that fits the device's texture limit
 and the optional `setMaxTextureDimension` / `setMaxTextureBytes`, logs a warning, and keeps correct placement
 (the downsampled geometry is used for all matrices; `ImageVolume::downsampled`). `downsampleFactor(handle)`
-reports the result. Resolution drops; nothing is streamed.
+reports the result. Resolution drops; nothing is streamed here (for full resolution see [volume_streaming.md](volume_streaming.md)).
 
 ## Not included
 
 * A-buffer / per-pixel linked lists (needs capability gating and storage buffers in the fragment stage).
 * GPU CSG as a general feature: see [gpu_csg.md](gpu_csg.md) for the image-based preview.
-* Bricked or streamed volumes, oblique/curved MPR, a Qt Quick wrapper for volume and MPR views.
+* Oblique/curved MPR (streamed volumes: see [volume_streaming.md](volume_streaming.md)), a Qt Quick wrapper for volume and MPR views.

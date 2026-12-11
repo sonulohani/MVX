@@ -86,6 +86,9 @@ protected:
         auto result = m_engine->renderHosted(m_snapshot, m_camera, info, cb);
         if (result) {
             ++m_frames;
+            if (result.value().redrawRequested) // streaming work in flight: keep frames coming until it settles
+                QMetaObject::invokeMethod(m_owner.data(), [owner = m_owner] { if (owner) owner->update(); },
+                                          Qt::QueuedConnection);
         } else if (m_error.isEmpty()) {
             m_error = QString::fromStdString(result.error().message);
             m_dirty = true;

@@ -8,12 +8,12 @@
 
 namespace mvx {
 
-Result<void> VolumeGeometry::validate() const
+Result<void> VolumeGeometry::validate(std::uint64_t maxVoxels) const
 {
     for (int d : dims)
         if (d <= 0)
             return makeError(ErrorCode::InvalidArgument, "volume dimensions must be positive");
-    if (voxelCount() > (1ull << 32))
+    if (voxelCount() > maxVoxels)
         return makeError(ErrorCode::InvalidArgument, "volume has too many voxels");
     if (!(spacing.x > 0 && spacing.y > 0 && spacing.z > 0))
         return makeError(ErrorCode::InvalidArgument, "voxel spacing must be positive");

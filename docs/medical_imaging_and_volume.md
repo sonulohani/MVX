@@ -84,8 +84,9 @@ priority and opacity (`RenderPropertiesComponent`) apply. MSAA targets work.
 
 * Opaque geometry inside the volume does not occlude samples behind it: only the box
   faces are depth-tested. With the camera inside the box the depth test is off.
-* One 3D texture per volume, no bricking or streaming; the device's 3D texture limit
-  applies. Sizes above the limit fail with an error log and draw nothing.
+* One 3D texture per volume, no bricking; the device's 3D texture limit
+  applies. Sizes above the limit fail with an error log and draw nothing. For volumes that
+  do not fit, use the streaming renderer: [volume_streaming.md](volume_streaming.md).
 * Ray steps are capped (about 3500 per ray), so very large volumes use a coarser
   step than requested.
 * No isosurface mode, no label maps, no multi-volume fusion yet.
@@ -109,3 +110,7 @@ on a worker thread and shows it in four `SceneWindow`s, each with its own `Sessi
 view (DVR with bone / soft-tissue / lung looks, or MIP) and the axial, coronal and sagittal
 slices with a shared crosshair. A slider under each slice scrolls it (the mouse wheel does too);
 two more set the window level and width. `mvx_example_nrrd_viewer [file.nrrd] [--grab out.png]`.
+
+`examples/streaming_viewer` (needs `MVX_BUILD_QTQUICK`) streams a volume through a small GPU brick cache:
+a procedural 4096³ CT phantom (128 GiB, never in memory), a 1024³ one, or an NRRD file. See
+[volume_streaming.md](volume_streaming.md).

@@ -26,7 +26,7 @@ namespace mvx {
 ///          .addRenderer(std::make_unique<VolumeRenderer>(library));
 ///
 /// Large volumes are downsampled to fit the device and configured limits (see setMaxTextureDimension);
-/// bricked streaming of volumes that do not fit at full resolution is not implemented.
+/// to keep full resolution of volumes that do not fit, use StreamingVolumeRenderer (bricked streaming).
 ///
 /// Limitations: opaque geometry inside the volume does not occlude samples behind
 /// it (only the box faces are depth-tested); with the camera inside the box the

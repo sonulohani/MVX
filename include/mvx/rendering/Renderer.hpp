@@ -39,6 +39,9 @@ struct FrameStats {
     std::uint32_t meshUploads = 0;
     bool sceneReextracted = false;
     bool graphRecompiled = false;
+    /// A renderer has work in flight (for example volume bricks still streaming in) and wants another frame
+    /// even though nothing in the scene changed. Hosts that render on demand should schedule one.
+    bool redrawRequested = false;
     double cpuMilliseconds = 0.0;
 };
 
@@ -103,6 +106,8 @@ public:
         m_queues.queue(category).add({sortKey, m_currentRenderer, payload});
         ++m_stats.queueEntries;
     }
+    /// Asks the host for another frame although the scene did not change (see FrameStats::redrawRequested).
+    void requestRedraw() noexcept { m_stats.redrawRequested = true; }
     /// Engine use.
     void setCurrentRenderer(std::uint32_t index) noexcept { m_currentRenderer = index; }
 

@@ -98,9 +98,9 @@ std::optional<double> ImageVolume::sample(const Vec3& patient) const noexcept
     return lerp(lerp(c00, c10, fy), lerp(c01, c11, fy), fz);
 }
 
-ImageVolume::TextureEncoding ImageVolume::textureEncoding() const noexcept
+ImageVolume::TextureEncoding ImageVolume::textureEncodingFor(VoxelType type) noexcept
 {
-    switch (m_type) {
+    switch (type) {
     case VoxelType::UInt8: return {255.0, 0.0};
     case VoxelType::UInt16: return {65535.0, 0.0};
     case VoxelType::Int16: return {65535.0, -32768.0}; // uploaded with a +32768 bias

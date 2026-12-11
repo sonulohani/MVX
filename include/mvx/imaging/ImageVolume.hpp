@@ -92,7 +92,8 @@ public:
         double scale = 1.0;
         double offset = 0.0;
     };
-    [[nodiscard]] TextureEncoding textureEncoding() const noexcept;
+    [[nodiscard]] TextureEncoding textureEncoding() const noexcept { return textureEncodingFor(m_type); }
+    [[nodiscard]] static TextureEncoding textureEncodingFor(VoxelType type) noexcept;
 
 private:
     ImageVolume() = default;
