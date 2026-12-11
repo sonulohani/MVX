@@ -1,3 +1,9 @@
+// Copyright (c) 2026 Sonu Lohani <sonulohani@gmail.com>
+// SPDX-License-Identifier: MIT
+//
+// This file is part of MVX and is licensed under the MIT License.
+// See the LICENSE file in the project root for the full license text.
+
 // End-to-end tests on a real Vulkan device (skipped when none is available).
 // Several of them act as a *separate consumer*: the custom component,
 // extractor, renderer and pass come from examples/custom_extension and use

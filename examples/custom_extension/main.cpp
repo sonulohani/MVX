@@ -1,3 +1,9 @@
+// Copyright (c) 2026 Sonu Lohani <sonulohani@gmail.com>
+// SPDX-License-Identifier: MIT
+//
+// This file is part of MVX and is licensed under the MIT License.
+// See the LICENSE file in the project root for the full license text.
+
 // A separate consuming application: it defines its own component, extractor,
 // renderer and render pass, replaces the render graph, and renders a small
 // "femur + implant + landmark" hierarchy to a PNG. No MVX source is modified.
