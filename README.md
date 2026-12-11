@@ -16,7 +16,7 @@ for the design.
 
 Requirements: CMake ≥ 3.25, Ninja, a C++20 compiler (verified: MSVC 14.52),
 Qt 6.12 (`Core Gui ShaderTools Test`, Gui private headers), Vulkan SDK, and
-EnTT 3.16 (or `-DMVX_FETCH_DEPENDENCIES=ON`).
+EnTT 4.0 (or `-DMVX_FETCH_DEPENDENCIES=ON`).
 
 ```bash
 cmake -S . -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug \

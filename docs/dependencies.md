@@ -17,7 +17,7 @@ Environment inspected for this evaluation (2026-12-11, Windows 11):
 | Qt ShaderTools | GLSL 440 → `.qsb` at build time | required (build) | = Qt | same | none | `glslc` + SPIRV-Cross by hand: rejected, QSB already carries per-backend variants + reflection |
 | Qt Test | tests | optional (`MVX_BUILD_TESTS`) | = Qt | same | none | – |
 | Vulkan headers | `QRhiVulkanInitParams` only compiles when `<vulkan/vulkan.h>` is found | required for the Vulkan backend | SDK 1.4.x | Apache-2.0 | private to `Graphics` sources; public headers use `QRhi*` types only | `Vulkan::Headers` (CMake `FindVulkan`) |
-| EnTT | component storage | required (Scene) | 3.16.0 (tested) | MIT | public *include dependency* (header-only), never in public *signatures* | Custom sparse-set ECS: rejected (spec); flecs: C library + heavier |
+| EnTT | component storage | required (Scene) | 4.0.0 (tested) | MIT | public *include dependency* (header-only), never in public *signatures* | Custom sparse-set ECS: rejected (spec); flecs: C library + heavier |
 | Eigen | CPU math | **deferred** | – | MPL-2.0 | – | See [ADR-0010](adr/0010-medical-coordinate-conventions.md): `Core` ships a ~300-line double-precision math kit; an Eigen adapter can be added without API change |
 | DCMTK / ITK / VTK | DICOM / imaging | optional, future adapters only | – | various | never | Out of scope until `Imaging` exists |
 
