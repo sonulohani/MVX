@@ -1,0 +1,181 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string_view>
+#include <type_traits>
+#include <vector>
+
+#include <QSize>
+
+#include <mvx/core/Ids.hpp>
+#include <mvx/core/Logger.hpp>
+#include <mvx/core/Result.hpp>
+#include <mvx/graphics/GraphicsContext.hpp>
+#include <mvx/graphics/OffscreenTarget.hpp>
+#include <mvx/rendering/Export.hpp>
+#include <mvx/rendering/GpuMeshCache.hpp>
+#include <mvx/rendering/RenderQueue.hpp>
+#include <mvx/rendering/RenderScene.hpp>
+#include <mvx/rendering/RenderView.hpp>
+#include <mvx/rendering/Types.hpp>
+
+namespace mvx {
+
+/// Counters reported for every rendered frame (profiling hook).
+struct FrameStats {
+    std::uint32_t passesExecuted = 0;
+    std::uint32_t passesSkipped = 0;
+    std::uint32_t drawCalls = 0;
+    std::uint32_t queueEntries = 0;
+    std::uint32_t meshUploads = 0;
+    bool sceneReextracted = false;
+    bool graphRecompiled = false;
+    double cpuMilliseconds = 0.0;
+};
+
+/// The image a frame is rendered into. For OffscreenTarget use fromOffscreen().
+struct RenderTargetInfo {
+    QSize size;
+    QRhiTexture* color = nullptr;
+    QRhiTextureRenderTarget* clearTarget = nullptr;
+    QRhiTextureRenderTarget* loadTarget = nullptr;
+    QRhiRenderPassDescriptor* renderPassDescriptor = nullptr;
+
+    [[nodiscard]] static RenderTargetInfo fromOffscreen(const OffscreenTarget& t)
+    {
+        return {t.size(), t.colorTexture(), t.clearTarget(), t.loadTarget(), t.renderPassDescriptor()};
+    }
+};
+
+struct RendererTraits {
+    RendererId id;
+    std::string_view name;
+    /// Renderers are invoked in ascending drawOrder; ties by registration order.
+    int drawOrder = 0;
+};
+
+/// Passed to IRenderer::prepare().
+class FramePrepareContext {
+public:
+    FramePrepareContext(GraphicsContext& graphics, QRhiResourceUpdateBatch* updates, const RenderView& view,
+                        GpuMeshCache& meshes, QRhiRenderPassDescriptor* rp, RenderQueueSet& queues,
+                        std::uint64_t frameIndex, Log log, FrameStats& stats)
+        : m_graphics(graphics), m_updates(updates), m_view(view), m_meshes(meshes), m_rp(rp), m_queues(queues),
+          m_frameIndex(frameIndex), m_log(std::move(log)), m_stats(stats)
+    {
+    }
+    [[nodiscard]] GraphicsContext& graphics() const noexcept { return m_graphics; }
+    /// Resource updates recorded here are submitted before any pass executes.
+    [[nodiscard]] QRhiResourceUpdateBatch* updates() const noexcept { return m_updates; }
+    [[nodiscard]] const RenderView& view() const noexcept { return m_view; }
+    [[nodiscard]] GpuMeshCache& meshes() const noexcept { return m_meshes; }
+    /// Compatible with every render target the built-in passes use; create pipelines against it.
+    [[nodiscard]] QRhiRenderPassDescriptor* renderPassDescriptor() const noexcept { return m_rp; }
+    [[nodiscard]] std::uint64_t frameIndex() const noexcept { return m_frameIndex; }
+    [[nodiscard]] const Log& log() const noexcept { return m_log; }
+
+    /// Schedules work. `payload` is returned to the renderer in render().
+    void submit(RenderCategory category, std::uint64_t sortKey, std::uint32_t payload)
+    {
+        m_queues.queue(category).add({sortKey, m_currentRenderer, payload});
+        ++m_stats.queueEntries;
+    }
+    /// Engine use.
+    void setCurrentRenderer(std::uint32_t index) noexcept { m_currentRenderer = index; }
+
+private:
+    GraphicsContext& m_graphics;
+    QRhiResourceUpdateBatch* m_updates;
+    const RenderView& m_view;
+    GpuMeshCache& m_meshes;
+    QRhiRenderPassDescriptor* m_rp;
+    RenderQueueSet& m_queues;
+    std::uint64_t m_frameIndex;
+    Log m_log;
+    FrameStats& m_stats;
+    std::uint32_t m_currentRenderer = 0;
+};
+
+/// Passed to IRenderer::render(); valid only inside a render pass.
+class RenderContext {
+public:
+    RenderContext(GraphicsContext& graphics, QRhiCommandBuffer* cb, const RenderView& view,
+                  QRhiRenderPassDescriptor* rp, FrameStats& stats)
+        : m_graphics(graphics), m_cb(cb), m_view(view), m_rp(rp), m_stats(stats)
+    {
+    }
+    [[nodiscard]] GraphicsContext& graphics() const noexcept { return m_graphics; }
+    [[nodiscard]] QRhiCommandBuffer* commandBuffer() const noexcept { return m_cb; }
+    [[nodiscard]] const RenderView& view() const noexcept { return m_view; }
+    [[nodiscard]] QRhiRenderPassDescriptor* renderPassDescriptor() const noexcept { return m_rp; }
+    /// Renderers report draws so FrameStats stays accurate.
+    void countDraw(std::uint32_t n = 1) const noexcept { m_stats.drawCalls += n; }
+
+private:
+    GraphicsContext& m_graphics;
+    QRhiCommandBuffer* m_cb;
+    const RenderView& m_view;
+    QRhiRenderPassDescriptor* m_rp;
+    FrameStats& m_stats;
+};
+
+/// Draws a kind of data. Only `render` is mandatory.
+///
+/// Lifecycle (render-owning thread): initialize -> {prepare, render}* ->
+/// releaseResources. After a graphics-context loss the engine calls
+/// releaseResources and then initialize again on the new device.
+class IRenderer {
+public:
+    virtual ~IRenderer() = default;
+    [[nodiscard]] virtual RendererTraits traits() const = 0;
+    virtual void initialize(GraphicsContext&) {}
+    /// Upload data, build per-draw records, submit queue entries.
+    virtual void prepare(const RenderScene&, FramePrepareContext&) {}
+    /// Record draw commands for this renderer's slice of the queue.
+    virtual void render(RenderContext& context, const RenderQueue& queue) = 0;
+    virtual void releaseResources(GraphicsContext&) {}
+};
+
+/// Everything a renderer constructor may want to be injected with.
+struct RendererFactoryContext {
+    Log log;
+    std::shared_ptr<IMeshProvider> meshProvider;
+};
+
+/// Instance-owned set of renderers. No globals; every engine has its own.
+class MVX_RENDERING_EXPORT RendererRegistry {
+public:
+    RendererRegistry() = default;
+    RendererRegistry(const RendererRegistry&) = delete;
+    RendererRegistry& operator=(const RendererRegistry&) = delete;
+
+    /// Fails with Duplicate when the RendererId is already registered, and with
+    /// InvalidArgument for an invalid id.
+    [[nodiscard]] Result<IRenderer*> add(std::unique_ptr<IRenderer> renderer);
+
+    template<class T, class... Args>
+    [[nodiscard]] Result<T*> emplace(Args&&... args)
+    {
+        auto r = add(std::make_unique<T>(std::forward<Args>(args)...));
+        if (!r)
+            return r.error();
+        return static_cast<T*>(r.value());
+    }
+
+    [[nodiscard]] std::size_t size() const noexcept { return m_renderers.size(); }
+    [[nodiscard]] IRenderer* at(std::size_t index) const { return m_renderers[index].get(); }
+    [[nodiscard]] IRenderer* find(RendererId id) const;
+    /// Indices into at(), sorted by (drawOrder, registration order).
+    [[nodiscard]] const std::vector<std::uint32_t>& drawOrder() const noexcept { return m_order; }
+
+    void initializeAll(GraphicsContext& graphics);
+    void releaseAll(GraphicsContext& graphics);
+
+private:
+    std::vector<std::unique_ptr<IRenderer>> m_renderers;
+    std::vector<std::uint32_t> m_order;
+    bool m_initialized = false;
+};
+
+} // namespace mvx

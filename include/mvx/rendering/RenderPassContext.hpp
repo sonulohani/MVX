@@ -1,0 +1,86 @@
+#pragma once
+
+#include <unordered_map>
+#include <utility>
+
+#include <mvx/rendering/RenderGraph.hpp>
+#include <mvx/rendering/Renderer.hpp>
+
+namespace mvx {
+
+/// RAII handle for an active QRhi render pass; ends the pass on destruction.
+class RenderPassScope {
+public:
+    RenderPassScope(QRhiCommandBuffer* cb) : m_cb(cb) {}
+    RenderPassScope(const RenderPassScope&) = delete;
+    RenderPassScope& operator=(const RenderPassScope&) = delete;
+    RenderPassScope(RenderPassScope&& o) noexcept : m_cb(std::exchange(o.m_cb, nullptr)) {}
+    ~RenderPassScope() { end(); }
+    void end()
+    {
+        if (m_cb)
+            m_cb->endPass();
+        m_cb = nullptr;
+    }
+
+private:
+    QRhiCommandBuffer* m_cb;
+};
+
+/// Execution-time services for IRenderPass::execute().
+class MVX_RENDERING_EXPORT RenderPassContext {
+public:
+    RenderPassContext(GraphicsContext& graphics, QRhiCommandBuffer* cb, const RenderView& view,
+                      const RenderTargetInfo& target, RendererRegistry& renderers, RenderQueueSet& queues,
+                      const RenderScene& scene, const FrameInfo& frame, FrameStats& stats, ResourceId viewColor,
+                      ResourceId viewDepth)
+        : m_graphics(graphics), m_cb(cb), m_view(view), m_target(target), m_renderers(renderers), m_queues(queues),
+          m_scene(scene), m_frame(frame), m_stats(stats), m_viewColor(viewColor), m_viewDepth(viewDepth)
+    {
+    }
+
+    [[nodiscard]] GraphicsContext& graphics() const noexcept { return m_graphics; }
+    [[nodiscard]] QRhi* rhi() const noexcept { return m_graphics.rhi(); }
+    [[nodiscard]] QRhiCommandBuffer* commandBuffer() const noexcept { return m_cb; }
+    [[nodiscard]] const RenderView& view() const noexcept { return m_view; }
+    [[nodiscard]] const RenderScene& scene() const noexcept { return m_scene; }
+    [[nodiscard]] const FrameInfo& frame() const noexcept { return m_frame; }
+    [[nodiscard]] FrameStats& stats() const noexcept { return m_stats; }
+    [[nodiscard]] QSize targetSize() const noexcept { return m_target.size; }
+
+    /// Texture bound to an imported resource for this frame (nullptr if unbound).
+    [[nodiscard]] QRhiTexture* texture(ResourceId id) const;
+    void bindImported(ResourceId id, QRhiTexture* texture) { m_bound[id.value] = texture; }
+
+    /// Begins a render pass into the view's colour/depth attachments.
+    /// Clear: clears to the view clear colour and depth 1. Load: preserves contents.
+    /// Other attachment combinations (transients) are not supported yet and
+    /// return a scope that must not be drawn into (checked with isViewTarget()).
+    [[nodiscard]] RenderPassScope beginRenderPass(ResourceId color, ResourceId depth, LoadOp load);
+    [[nodiscard]] bool isViewTarget(ResourceId color, ResourceId depth) const noexcept
+    {
+        return color == m_viewColor && (!depth.isValid() || depth == m_viewDepth);
+    }
+
+    /// Invokes every renderer that submitted entries to `category`, in renderer
+    /// draw order, each with its own slice of the sorted queue.
+    void drawQueue(RenderCategory category);
+
+private:
+    GraphicsContext& m_graphics;
+    QRhiCommandBuffer* m_cb;
+    const RenderView& m_view;
+    const RenderTargetInfo& m_target;
+    RendererRegistry& m_renderers;
+    RenderQueueSet& m_queues;
+    const RenderScene& m_scene;
+    const FrameInfo& m_frame;
+    FrameStats& m_stats;
+    ResourceId m_viewColor, m_viewDepth;
+    std::unordered_map<std::uint32_t, QRhiTexture*> m_bound;
+};
+
+/// Executes the passes of a compiled graph in order, skipping disabled ones.
+MVX_RENDERING_EXPORT void executeRenderGraph(const CompiledRenderGraph& graph, RenderPassContext& context);
+
+} // namespace mvx

@@ -1,0 +1,109 @@
+#include <mvx/rendering/GpuMeshCache.hpp>
+
+#include <cstring>
+#include <vector>
+
+namespace mvx {
+
+GpuMeshCache::GpuMeshCache(GraphicsContext& graphics, std::shared_ptr<IMeshProvider> provider, Log log)
+    : m_graphics(graphics), m_provider(std::move(provider)), m_log(log.withCategory("mesh-cache"))
+{
+}
+
+GpuMeshCache::~GpuMeshCache() { releaseAll(); }
+
+void GpuMeshCache::release(GpuMesh& mesh)
+{
+    m_bytes -= static_cast<std::uint64_t>(mesh.bytes);
+    m_graphics.trackAllocation(-mesh.bytes);
+    mesh.vertexBuffer.reset(); // deleteLater: safe with in-flight frames
+    mesh.indexBuffer.reset();
+}
+
+void GpuMeshCache::releaseAll()
+{
+    for (auto& [h, m] : m_meshes)
+        release(m);
+    m_meshes.clear();
+}
+
+void GpuMeshCache::beginFrame(std::uint64_t frameIndex)
+{
+    m_frame = frameIndex;
+    for (auto it = m_meshes.begin(); it != m_meshes.end();) {
+        if (m_frame > it->second.lastUsedFrame + m_evictionAge) {
+            release(it->second);
+            it = m_meshes.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+const GpuMesh* GpuMeshCache::acquire(MeshHandle handle, QRhiResourceUpdateBatch* updates)
+{
+    if (!m_provider || !handle.isValid())
+        return nullptr;
+    const std::uint64_t revision = m_provider->revision(handle);
+    auto it = m_meshes.find(handle);
+    if (revision == 0) { // unknown or removed
+        if (it != m_meshes.end()) {
+            release(it->second);
+            m_meshes.erase(it);
+        }
+        return nullptr;
+    }
+    if (it != m_meshes.end() && it->second.revision == revision) {
+        it->second.lastUsedFrame = m_frame;
+        return &it->second;
+    }
+
+    const auto cpu = m_provider->mesh(handle);
+    if (!cpu || cpu->positions.empty() || cpu->indices.empty())
+        return nullptr;
+
+    // Interleave position + normal (compute normals when the mesh has none).
+    std::vector<Vec3f> normals;
+    const std::vector<Vec3f>* nrm = &cpu->normals;
+    if (cpu->normals.empty()) {
+        TriangleMesh tmp = *cpu;
+        tmp.computeNormals();
+        normals = std::move(tmp.normals);
+        nrm = &normals;
+    }
+    std::vector<float> vertices(cpu->positions.size() * 6);
+    for (std::size_t i = 0; i < cpu->positions.size(); ++i) {
+        std::memcpy(&vertices[i * 6], &cpu->positions[i], sizeof(Vec3f));
+        std::memcpy(&vertices[i * 6 + 3], &(*nrm)[i], sizeof(Vec3f));
+    }
+    const auto vbytes = static_cast<quint32>(vertices.size() * sizeof(float));
+    const auto ibytes = static_cast<quint32>(cpu->indices.size() * sizeof(std::uint32_t));
+
+    QRhi* rhi = m_graphics.rhi();
+    auto vb = adopt(rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, vbytes));
+    auto ib = adopt(rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::IndexBuffer, ibytes));
+    if (!vb->create() || !ib->create()) {
+        m_log.error("GPU buffer creation failed for a mesh");
+        return nullptr;
+    }
+    updates->uploadStaticBuffer(vb.get(), vertices.data());
+    updates->uploadStaticBuffer(ib.get(), cpu->indices.data());
+    ++m_uploads;
+
+    if (it != m_meshes.end()) { // stale: replace
+        release(it->second);
+        m_meshes.erase(it);
+    }
+    GpuMesh gm;
+    gm.vertexBuffer = std::move(vb);
+    gm.indexBuffer = std::move(ib);
+    gm.indexCount = static_cast<std::uint32_t>(cpu->indices.size());
+    gm.revision = revision;
+    gm.lastUsedFrame = m_frame;
+    gm.bytes = static_cast<std::int64_t>(vbytes) + ibytes;
+    m_bytes += static_cast<std::uint64_t>(gm.bytes);
+    m_graphics.trackAllocation(gm.bytes);
+    return &m_meshes.emplace(handle, std::move(gm)).first->second;
+}
+
+} // namespace mvx
