@@ -7,7 +7,7 @@
 #include <vector>
 
 #include <mvx/rendering/Export.hpp>
-#include <mvx/rendering/SceneSnapshot.hpp>
+#include <mvx/rendering/SceneRenderData.hpp>
 #include <mvx/scene/Scene.hpp>
 
 namespace mvx {
@@ -20,7 +20,7 @@ struct ExtractContext {
     [[nodiscard]] Mat4f worldFloat() const { return toFloat(world); }
 };
 
-/// Builds immutable SceneSnapshots from a Scene. Runs on the thread that owns
+/// Builds immutable SceneRenderData from a Scene. Runs on the thread that owns
 /// the Scene (see docs/threading_model.md). Applications register extractors
 /// for their own component types.
 class MVX_RENDERING_EXPORT SceneExtractor {
@@ -30,7 +30,7 @@ public:
     template<class Component, class Item, class Fn>
     void registerExtractor(Fn fn)
     {
-        m_custom.push_back([fn = std::move(fn)](const Scene& scene, SceneSnapshot& out) {
+        m_custom.push_back([fn = std::move(fn)](const Scene& scene, SceneRenderData& out) {
             scene.each<Component>([&](Entity e, const Component& c) {
                 if (!scene.isEffectivelyVisible(e))
                     return;
@@ -51,10 +51,10 @@ public:
     [[nodiscard]] std::size_t customExtractorCount() const noexcept { return m_custom.size(); }
 
     /// Extracts built-in and custom data. Does not modify the scene.
-    [[nodiscard]] std::shared_ptr<const SceneSnapshot> extract(const Scene& scene) const;
+    [[nodiscard]] std::shared_ptr<const SceneRenderData> extract(const Scene& scene) const;
 
 private:
-    using CustomFn = std::function<void(const Scene&, SceneSnapshot&)>;
+    using CustomFn = std::function<void(const Scene&, SceneRenderData&)>;
     std::vector<CustomFn> m_custom;
 };
 

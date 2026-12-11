@@ -46,8 +46,8 @@ struct LightItem {
 };
 
 /// Immutable (after extraction) copy of everything the renderers need.
-/// Shared between threads as std::shared_ptr<const SceneSnapshot>.
-class SceneSnapshot {
+/// Shared between threads as std::shared_ptr<const SceneRenderData>.
+class SceneRenderData {
 public:
     std::uint32_t sceneId = 0;
     std::uint64_t sceneVersion = 0;

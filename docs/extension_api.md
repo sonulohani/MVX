@@ -19,7 +19,7 @@ builder.addRenderer<LandmarkRenderer>();            // consumes LandmarkItem
 ```
 
 * Extractors run on the scene-owning thread and fill
-  `SceneSnapshot::items<LandmarkItem>()`; hidden entities are skipped
+  `SceneRenderData::items<LandmarkItem>()`; hidden entities are skipped
   automatically.
 * The renderer reads `scene.items<LandmarkItem>()` in `prepare`, submits queue
   entries, and records draw calls in `render`.

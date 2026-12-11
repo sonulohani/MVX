@@ -2,7 +2,7 @@
 
 namespace mvx {
 
-Result<RenderView> RenderView::fromSnapshot(const SceneSnapshot& snapshot, Entity camera, int width, int height,
+Result<RenderView> RenderView::fromSnapshot(const SceneRenderData& snapshot, Entity camera, int width, int height,
                                             const Mat4& clipCorrection)
 {
     if (width <= 0 || height <= 0)

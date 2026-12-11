@@ -2,9 +2,9 @@
 
 namespace mvx {
 
-std::shared_ptr<const SceneSnapshot> SceneExtractor::extract(const Scene& scene) const
+std::shared_ptr<const SceneRenderData> SceneExtractor::extract(const Scene& scene) const
 {
-    auto snap = std::make_shared<SceneSnapshot>();
+    auto snap = std::make_shared<SceneRenderData>();
     snap->sceneId = scene.id();
     snap->sceneVersion = scene.version();
 

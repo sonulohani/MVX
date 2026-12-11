@@ -4,7 +4,7 @@
 |---|---|---|
 | `Scene` (registry, hierarchy, components) | the application/GUI thread | **No.** Single-writer; no concurrent readers. |
 | `SceneExtractor::extract(Scene&)` | same thread as `Scene` | – |
-| `SceneSnapshot` (`shared_ptr<const>`) | any thread after publication | Yes (immutable) |
+| `SceneRenderData` (`shared_ptr<const>`) | any thread after publication | Yes (immutable) |
 | `MeshLibrary` / `IMeshProvider` | any | Yes (internal mutex; handed-out meshes are `shared_ptr<const>`) |
 | `GraphicsContext`, `GpuMeshCache`, `Renderer*`, render graph execution, `Engine::render*` | the *render-owning* thread (the thread that created the context or the Qt Quick render thread) | **No** |
 | `ILogger` | called from any MVX thread | implementations must be thread-safe |
@@ -18,7 +18,7 @@ sequenceDiagram
     participant R as Render thread
     GUI->>GUI: mutate Scene
     GUI->>X: extract(scene)
-    X-->>GUI: shared_ptr<const SceneSnapshot>
+    X-->>GUI: shared_ptr<const SceneRenderData>
     GUI->>H: publish(snapshot)  (atomic store)
     R->>H: acquire()           (atomic load)
     R->>R: prepare, execute render graph with that snapshot
@@ -35,7 +35,7 @@ sequenceDiagram
   (it calls `releaseResources`, then releases an *owned* context; a borrowed
   context is left untouched). Snapshots may outlive the engine; they hold no
   GPU resources.
-* A `SnapshotMailbox` (a `std::atomic<std::shared_ptr<const SceneSnapshot>>`
+* A `SnapshotMailbox` (a `std::atomic<std::shared_ptr<const SceneRenderData>>`
   wrapper) is the intended hand-off primitive; it is **not implemented yet**.
-  Today the application passes `shared_ptr<const SceneSnapshot>` to
+  Today the application passes `shared_ptr<const SceneRenderData>` to
   `Engine::renderSnapshot` itself.

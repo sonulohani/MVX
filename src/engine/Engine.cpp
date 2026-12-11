@@ -40,7 +40,7 @@ Result<void> Engine::setRenderGraph(RenderGraph graph)
     return {};
 }
 
-std::shared_ptr<const SceneSnapshot> Engine::extract(Scene& scene)
+std::shared_ptr<const SceneRenderData> Engine::extract(Scene& scene)
 {
     scene.updateTransforms();
     if (m_cachedSnapshot && m_cachedSceneId == scene.id() && m_cachedSceneVersion == scene.version())
@@ -62,7 +62,7 @@ Result<FrameStats> Engine::render(Scene& scene, Entity camera, const RenderTarge
     return result;
 }
 
-Result<FrameStats> Engine::renderSnapshot(std::shared_ptr<const SceneSnapshot> snapshot, Entity camera,
+Result<FrameStats> Engine::renderSnapshot(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
                                           const RenderTargetInfo& target, const RenderOptions& options)
 {
     const auto t0 = std::chrono::steady_clock::now();

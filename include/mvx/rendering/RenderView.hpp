@@ -5,7 +5,7 @@
 #include <mvx/core/Math.hpp>
 #include <mvx/core/Result.hpp>
 #include <mvx/rendering/Export.hpp>
-#include <mvx/rendering/SceneSnapshot.hpp>
+#include <mvx/rendering/SceneRenderData.hpp>
 
 namespace mvx {
 
@@ -36,7 +36,7 @@ struct RenderView {
     /// Builds the view for `camera` from the snapshot. `clipCorrection` is the
     /// backend's clip-space fix-up (QRhi::clipSpaceCorrMatrix()) as a column-major matrix.
     [[nodiscard]] MVX_RENDERING_EXPORT static Result<RenderView>
-    fromSnapshot(const SceneSnapshot& snapshot, Entity camera, int width, int height, const Mat4& clipCorrection);
+    fromSnapshot(const SceneRenderData& snapshot, Entity camera, int width, int height, const Mat4& clipCorrection);
 
     /// Depth of a world point in [0,1] between the near and far planes (for sort keys).
     [[nodiscard]] MVX_RENDERING_EXPORT double normalizedDepth(const Vec3& worldPoint) const;

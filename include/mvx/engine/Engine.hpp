@@ -56,13 +56,13 @@ public:
 
     /// Scene-owning thread: brings transforms up to date and returns an
     /// immutable snapshot (re-extracted only when the scene changed).
-    [[nodiscard]] std::shared_ptr<const SceneSnapshot> extract(Scene& scene);
+    [[nodiscard]] std::shared_ptr<const SceneRenderData> extract(Scene& scene);
 
     /// Single-threaded convenience: extract() + renderSnapshot().
     [[nodiscard]] Result<FrameStats> render(Scene& scene, Entity camera, const RenderTargetInfo& target,
                                             const RenderOptions& options = {});
     /// Renders a snapshot with an engine-managed offscreen frame.
-    [[nodiscard]] Result<FrameStats> renderSnapshot(std::shared_ptr<const SceneSnapshot> snapshot, Entity camera,
+    [[nodiscard]] Result<FrameStats> renderSnapshot(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
                                                     const RenderTargetInfo& target,
                                                     const RenderOptions& options = {});
 
@@ -92,7 +92,7 @@ private:
     bool m_gpuReleased = false;
 
     // snapshot cache
-    std::shared_ptr<const SceneSnapshot> m_cachedSnapshot;
+    std::shared_ptr<const SceneRenderData> m_cachedSnapshot;
     std::uint32_t m_cachedSceneId = 0;
     std::uint64_t m_cachedSceneVersion = ~0ull;
     bool m_graphJustCompiled = false;

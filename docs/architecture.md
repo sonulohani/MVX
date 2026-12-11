@@ -14,7 +14,7 @@ flowchart TD
     App["Consuming application<br/>C++ / Qt / QML / extensions"]
     Cfg["Engine configuration and orchestration<br/>EngineBuilder, EngineConfig, registries"]
     Scene["Application scene (mvx::Scene)<br/>EnTT storage, hierarchy, transforms,<br/>built-in + custom components"]
-    Sync["Synchronization boundary<br/>SceneChangeSet, immutable SceneSnapshot"]
+    Sync["Synchronization boundary<br/>SceneChangeSet, immutable SceneRenderData"]
     RS["Render scene<br/>extracted render data, render queues"]
     Rend["Rendering infrastructure<br/>renderers, render graph, passes"]
     Gfx["Graphics infrastructure<br/>GraphicsContext, GPU resources, QRhi"]
@@ -74,14 +74,14 @@ See [scene_graph.md](scene_graph.md) and
 ## 4. Application scene vs. render scene
 
 The mutable `Scene` belongs to the application/GUI thread. Rendering consumes
-only an immutable `SceneSnapshot` produced by `SceneExtractor`. The render side
+only an immutable `SceneRenderData` produced by `SceneExtractor`. The render side
 never touches the EnTT registry. See [threading_model.md](threading_model.md).
 
 ```mermaid
 flowchart LR
     subgraph GUI["Application / GUI thread"]
       S[Scene] -->|commit| CS[SceneChangeSet]
-      S -->|extract| SN["SceneSnapshot (immutable, shared_ptr)"]
+      S -->|extract| SN["SceneRenderData (immutable, shared_ptr)"]
     end
     subgraph RT["Render thread / render-owning thread"]
       RSC["RenderScene = current snapshot + GPU caches"] --> Q[RenderQueues]
