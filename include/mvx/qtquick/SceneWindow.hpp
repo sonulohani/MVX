@@ -7,6 +7,9 @@
 #pragma once
 
 #include <QPointer>
+#include <QVector3D>
+#include <utility>
+#include <vector>
 #include <QtQuick/QQuickRhiItem>
 
 #include <mvx/qtquick/Export.hpp>
@@ -19,7 +22,8 @@ namespace mvx::qtquick {
 /// graph's QRhi (borrowed, Vulkan only) and a host-managed frame.
 ///
 /// Mouse input: left drag orbits, right drag pans, wheel zooms (disable with
-/// `interactive: false` to drive `session.orbit` yourself).
+/// `interactive: false` to drive `session.orbit` yourself). A press and release without noticeable movement
+/// also emits `clicked`, for example to pick points on a mesh.
 class MVX_QTQUICK_EXPORT SceneWindow : public QQuickRhiItem {
     Q_OBJECT
     Q_PROPERTY(mvx::qtquick::Session* session READ session WRITE setSession NOTIFY sessionChanged)
@@ -42,12 +46,22 @@ public:
     [[nodiscard]] QString sceneError() const { return m_sceneError; }
     [[nodiscard]] int framesRendered() const noexcept { return m_frames; }
 
+    /// GPU pick at item coordinates (top-left origin). Returns a request id; the answer arrives
+    /// asynchronously, on a later frame, as `picked` with the same id. Nothing is ray cast on the CPU:
+    /// the render thread rasterizes the scene through the clicked pixel and reads back the surface point.
+    Q_INVOKABLE int pick(qreal x, qreal y);
+
 signals:
     void sessionChanged();
     void interactiveChanged();
     void errorChanged();
     void sceneErrorChanged();
     void framesRenderedChanged();
+    /// A click (press and release within a few pixels): item coordinates and the Qt::MouseButton.
+    void clicked(qreal x, qreal y, int button);
+    /// Result of pick(): `hit` is false when no mesh is under the pixel. `point` is the world-space
+    /// surface position and `entityId` matches `MeshView.entityId`.
+    void picked(int requestId, bool hit, const QVector3D& point, uint entityId);
 
 protected:
     QQuickRhiItemRenderer* createRenderer() override;
@@ -59,13 +73,21 @@ protected:
 private:
     friend class SceneWindowRenderer;
     void reportRenderState(const QString& error, const QString& sceneError, int frames); // GUI thread (queued from the renderer)
+    struct PickRequest {
+        int id;
+        QPointF pos; ///< item coordinates
+    };
+    std::vector<PickRequest> takePickRequests() { return std::exchange(m_pickRequests, {}); } // render thread, in synchronize()
+    std::vector<PickRequest> m_pickRequests;
+    int m_nextPickId = 1;
 
     QPointer<Session> m_session;
     QMetaObject::Connection m_changedConnection;
     bool m_interactive = true;
     QString m_error, m_sceneError;
     int m_frames = 0;
-    QPointF m_lastPos;
+    QPointF m_lastPos, m_pressPos;
+    bool m_dragged = false;
 };
 
 } // namespace mvx::qtquick

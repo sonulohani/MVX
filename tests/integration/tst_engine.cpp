@@ -695,6 +695,23 @@ private slots:
         r = pick(100, 64);
         QVERIFY(r.ok() && r.value().has_value());
         QCOMPARE(*r.value(), b); // the nearer of the two cubes on that ray
+        // the hit point comes from the GPU: on the camera-facing face (z = 2) of the picked cube
+        {
+            PickOptions o;
+            o.viewport = QSize(128, 128);
+            o.pixel = QPoint(30, 64);
+            auto p = rig.engine->pickPoint(rig.engine->extract(rig.scene), rig.camera, o);
+            QVERIFY(p.ok() && p.value().has_value());
+            QCOMPARE(p.value()->entity, a);
+            QVERIFY2(std::abs(p.value()->position.z - 2.0) < 1e-3, "front face of the 4x4x4 cube");
+            QVERIFY(p.value()->position.x > -4.5 && p.value()->position.x < -0.5);
+            QVERIFY(std::abs(p.value()->position.y) < 2.0);
+            // the same pixel of a mirrored scene lands on the other side
+            o.pixel = QPoint(100, 64);
+            p = rig.engine->pickPoint(rig.engine->extract(rig.scene), rig.camera, o);
+            QVERIFY(p.ok() && p.value().has_value());
+            QVERIFY(p.value()->position.x > 0.5 && p.value()->position.x < 4.5);
+        }
         r = pick(64, 64);
         QVERIFY(r.ok());
         QVERIFY2(!r.value().has_value(), "the gap between the cubes is empty");

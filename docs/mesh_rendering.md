@@ -39,12 +39,18 @@ is checked against `QRhi::supportedSampleCounts()` when the target is created.
 ## GPU picking
 
 `Engine::pick(snapshot, camera, PickOptions{viewport, pixel, layerMask, clipPlanes})`
-returns the entity visible at a pixel (top-left origin) or `nullopt`. `MeshPicker`
-renders each mesh item with a 32-bit id into a 1x1 target through a projection
-cropped to that pixel and reads the id back, so cost is independent of viewport
-size. Limits: meshes only; it runs its own offscreen frame, so it cannot be used
-while a host frame is being recorded (Qt Quick); the result is an entity, not a
-hit position. `MeshPicker::record` is the lower-level API.
+returns the entity visible at a pixel (top-left origin) or `nullopt`;
+`Engine::pickPoint` also returns the world-space surface point (`PickHit`).
+`MeshPicker` renders each mesh item into a 1x1 RGBA32F target through a projection
+cropped to that pixel; the fragment shader writes the world position (rgb) and the
+item id (a), and one readback returns both. The point therefore comes from the GPU
+rasterizer and depth test (no CPU ray casting), and the cost is independent of
+viewport size. Limits: meshes only; the point has float precision.
+
+`Engine::pickHosted(snapshot, camera, options, commandBuffer, callback)` records the same
+pass into a host frame (Qt Quick) and answers through the callback once the host's
+readback completes (a later frame, render thread). One pick per frame: the picker's target
+and uniform buffers are shared. `MeshPicker::record` is the lowest-level API.
 
 ## Weighted blended OIT
 

@@ -46,6 +46,7 @@ class MVX_QTQUICK_EXPORT MeshView : public QObject {
     /// None: an ordinary mesh. Base: the mesh that is cut or painted (needs a unique non-zero instanceId).
     Q_PROPERTY(CsgRole csgRole READ csgRole WRITE setCsgRole NOTIFY changed)
     /// Bases: unique id. Tools: optional, only needed to be another operand's parentId.
+    Q_PROPERTY(uint entityId READ entityId NOTIFY sessionChanged)
     Q_PROPERTY(int instanceId READ instanceId WRITE setInstanceId NOTIFY changed)
     /// Subtract/Paint tools: instanceId of the base they affect (forward references are fine).
     Q_PROPERTY(int targetId READ targetId WRITE setTargetId NOTIFY changed)
@@ -125,6 +126,8 @@ public:
 
     /// The scene entity, null while no session is assigned.
     [[nodiscard]] Entity entity() const noexcept { return m_entity; }
+    /// Identifies this view in `SceneWindow.picked` results; 0xFFFFFFFF (null) while no session is assigned.
+    [[nodiscard]] uint entityId() const noexcept { return m_entity.id; }
 
 signals:
     void sessionChanged();

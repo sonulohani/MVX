@@ -17,7 +17,7 @@ layout(std140, binding = 0) uniform PickView {
 
 layout(std140, binding = 1) uniform PickObject {
     mat4 model;
-    ivec4 idBytes;
+    ivec4 id;   // x: 1-based item index
 } obj;
 
 void main()
@@ -25,5 +25,5 @@ void main()
     for (int i = 0; i < view.clipCount.x; ++i)
         if (dot(view.clip[i].xyz, vWorldPos) + view.clip[i].w < 0.0)
             discard;
-    fragColor = vec4(obj.idBytes) / 255.0; // RGBA8 unorm: exact for byte values
+    fragColor = vec4(vWorldPos, float(obj.id.x)); // float is exact for ids below 2^24
 }

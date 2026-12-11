@@ -23,7 +23,7 @@ struct PickViewUbo {
 
 struct PickObjectUbo {
     float model[16];
-    std::int32_t idBytes[4];
+    std::int32_t id[4];
 };
 
 } // namespace
@@ -68,6 +68,7 @@ struct MeshPicker::Impl {
         p->setTopology(QRhiGraphicsPipeline::Triangles);
         p->setCullMode(doubleSided ? QRhiGraphicsPipeline::None : QRhiGraphicsPipeline::Back);
         p->setFrontFace(QRhiGraphicsPipeline::CCW);
+        p->setTargetBlends({QRhiGraphicsPipeline::TargetBlend{}}); // blending off, all channels written
         p->setDepthTest(true);
         p->setDepthWrite(true);
         p->setDepthOp(QRhiGraphicsPipeline::Less);
@@ -97,7 +98,7 @@ Result<void> MeshPicker::initialize(GraphicsContext& gfx)
 
     QRhi* rhi = gfx.rhi();
     const QSize one(1, 1);
-    d->color = adopt(rhi->newTexture(QRhiTexture::RGBA8, one, 1,
+    d->color = adopt(rhi->newTexture(QRhiTexture::RGBA32F, one, 1,
                                      QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
     d->depth = adopt(rhi->newTexture(QRhiTexture::D24S8, one, 1, QRhiTexture::RenderTarget));
     if (!d->color->create() || !d->depth->create())
@@ -203,8 +204,7 @@ Result<void> MeshPicker::record(GpuMeshCache& meshes, const SceneRenderData& sna
         const auto id = static_cast<std::uint32_t>(i + 1); // 0 = nothing
         PickObjectUbo ou{};
         std::memcpy(ou.model, m.world.m.data(), sizeof(ou.model));
-        for (int b = 0; b < 4; ++b)
-            ou.idBytes[b] = static_cast<std::int32_t>((id >> (8 * b)) & 0xFFu);
+        ou.id[0] = static_cast<std::int32_t>(id);
         const quint32 offset = static_cast<quint32>(draws.size()) * d->objectStride;
         up->updateDynamicBuffer(d->objectUbo.get(), offset, sizeof(ou), &ou);
         draws.push_back({gm, m.doubleSided, offset, id});
@@ -235,16 +235,20 @@ Result<void> MeshPicker::record(GpuMeshCache& meshes, const SceneRenderData& sna
     for (const MeshItem& m : snapshot.meshes)
         entities.push_back(m.entity);
     QRhiResourceUpdateBatch* rb = rhi->nextResourceUpdateBatch();
-    enqueueTextureReadback(rb, d->color.get(), [entities = std::move(entities), done = std::move(done)](QImage img) {
-        const QRgb px = img.pixel(0, 0);
-        const std::uint32_t id = static_cast<std::uint32_t>(qRed(px)) | (static_cast<std::uint32_t>(qGreen(px)) << 8) |
-                                 (static_cast<std::uint32_t>(qBlue(px)) << 16) |
-                                 (static_cast<std::uint32_t>(qAlpha(px)) << 24);
-        if (id == 0 || id > entities.size())
-            done(std::nullopt);
-        else
-            done(entities[id - 1]);
-    });
+    auto* result = new QRhiReadbackResult; // freed in the completion callback
+    result->completed = [result, entities = std::move(entities), done = std::move(done)] {
+        std::optional<PickHit> hit;
+        if (result->data.size() >= static_cast<qsizetype>(4 * sizeof(float))) {
+            float px[4];
+            std::memcpy(px, result->data.constData(), sizeof(px));
+            const auto id = static_cast<std::uint32_t>(px[3] + 0.5f); // exact: ids stay below 2^24
+            if (px[3] > 0.5f && id <= entities.size())
+                hit = PickHit{entities[id - 1], Vec3{px[0], px[1], px[2]}};
+        }
+        delete result;
+        done(std::move(hit));
+    };
+    rb->readBackTexture(QRhiReadbackDescription(d->color.get()), result);
     cb->resourceUpdate(rb);
     return {};
 }

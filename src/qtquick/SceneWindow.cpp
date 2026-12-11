@@ -68,6 +68,9 @@ protected:
                 qWarning().noquote() << "MVX:" << sceneError;
             m_dirty = true;
         }
+        for (const auto& r : view->takePickRequests())
+            m_pickRequests.push_back({r.id, r.pos});
+        m_pixelRatio = view->window() ? view->window()->effectiveDevicePixelRatio() : 1.0;
         publish();
     }
 
@@ -87,12 +90,51 @@ protected:
             m_error = QString::fromStdString(result.error().message);
             m_dirty = true;
         }
+        recordPicks(cb, info);
         // Qt Quick composites the item's texture next. Tell the item (queued, so it
         // is safe from the render thread) how we are doing.
         publish();
     }
 
 private:
+    // GPU picks requested by the item: one is recorded per frame (the picker's 1x1 target and uniform
+    // buffers are shared, so two picks in one frame would overwrite each other), the rest wait for the
+    // next frame. A recorded pick is answered when its readback lands, which needs one more frame.
+    void recordPicks(QRhiCommandBuffer* cb, const RenderTargetInfo& info)
+    {
+        if (!m_pickRequests.empty()) {
+            const PickRequest req = m_pickRequests.front();
+            m_pickRequests.erase(m_pickRequests.begin());
+            PickOptions opt;
+            opt.viewport = QSize(info.size.width(), info.size.height());
+            opt.pixel = QPoint(static_cast<int>(std::floor(req.pos.x() * m_pixelRatio)),
+                               static_cast<int>(std::floor(req.pos.y() * m_pixelRatio)));
+            auto answer = [inFlight = m_pickInFlight, owner = m_owner, id = req.id](std::optional<PickHit> hit) {
+                *inFlight = std::max(0, *inFlight - 1); // shared: this callback can outlive the renderer
+                QMetaObject::invokeMethod(
+                    owner.data(),
+                    [owner, id, hit] {
+                        if (owner) {
+                            const QVector3D p = hit ? QVector3D(float(hit->position.x), float(hit->position.y),
+                                                                float(hit->position.z))
+                                                    : QVector3D();
+                            emit owner->picked(id, hit.has_value(), p, hit ? hit->entity.id : 0u);
+                        }
+                    },
+                    Qt::QueuedConnection);
+            };
+            ++*m_pickInFlight;
+            auto r = m_engine->pickHosted(m_snapshot, m_camera, opt, cb, answer);
+            if (!r) {
+                qWarning().noquote() << "MVX: pick failed:" << QString::fromStdString(r.error().message);
+                answer(std::nullopt);
+            }
+        }
+        if (!m_pickRequests.empty() || *m_pickInFlight > 0) // keep frames coming until every pick is answered
+            QMetaObject::invokeMethod(m_owner.data(), [owner = m_owner] { if (owner) owner->update(); },
+                                      Qt::QueuedConnection);
+    }
+
     void ensureEngine()
     {
         if (m_engine || !m_session || !m_engineError.isEmpty())
@@ -145,6 +187,10 @@ private:
             Qt::QueuedConnection);
     }
 
+    using PickRequest = SceneWindow::PickRequest;
+    std::vector<PickRequest> m_pickRequests;
+    qreal m_pixelRatio = 1.0;
+    std::shared_ptr<int> m_pickInFlight = std::make_shared<int>(0);
     QPointer<SceneWindow> m_owner;
     QPointer<Session> m_session;
     Entity m_camera;
@@ -180,6 +226,14 @@ void SceneWindow::setSession(Session* session)
     emit sessionChanged();
 }
 
+int SceneWindow::pick(qreal x, qreal y)
+{
+    const int id = m_nextPickId++;
+    m_pickRequests.push_back({id, QPointF(x, y)});
+    update();
+    return id;
+}
+
 void SceneWindow::setInteractive(bool interactive)
 {
     if (interactive == m_interactive)
@@ -210,7 +264,8 @@ void SceneWindow::mousePressEvent(QMouseEvent* event)
         event->ignore();
         return;
     }
-    m_lastPos = event->position();
+    m_lastPos = m_pressPos = event->position();
+    m_dragged = false;
     event->accept();
 }
 
@@ -222,6 +277,8 @@ void SceneWindow::mouseMoveEvent(QMouseEvent* event)
     }
     const QPointF delta = event->position() - m_lastPos;
     m_lastPos = event->position();
+    if ((event->position() - m_pressPos).manhattanLength() > 4)
+        m_dragged = true;
     if (event->buttons() & Qt::LeftButton)
         m_session->orbit()->orbitBy(delta.x(), delta.y());
     else if (event->buttons() & Qt::RightButton)
@@ -231,6 +288,8 @@ void SceneWindow::mouseMoveEvent(QMouseEvent* event)
 
 void SceneWindow::mouseReleaseEvent(QMouseEvent* event)
 {
+    if (m_interactive && m_session && !m_dragged)
+        emit clicked(event->position().x(), event->position().y(), static_cast<int>(event->button()));
     event->accept();
 }
 

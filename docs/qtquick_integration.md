@@ -77,7 +77,10 @@ view. Do not mutate the scene from other threads.
 
 ## Known limitations
 
-* No picking from the item yet (`Engine::pick` cannot run inside a host frame).
+* GPU picking: `SceneWindow.pick(x, y)` returns a request id; the `picked(requestId, hit, point, entityId)`
+  signal delivers the world-space surface point a frame or two later (`entityId` matches `MeshView.entityId`).
+  It runs on the render thread via `Engine::pickHosted`; one pick is recorded per frame, extra requests queue.
+  `SceneWindow.clicked` reports clicks to pick from.
 * `MeshView` supports primitives only; load other meshes through
   `Session::meshLibrary()` and `Session::scene()` directly.
 * `framesRendered` and `error` arrive via a queued call, so they trail the

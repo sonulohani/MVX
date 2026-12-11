@@ -19,7 +19,7 @@ layout(std140, binding = 0) uniform PickView {
 
 layout(std140, binding = 1) uniform PickObject {
     mat4 model;
-    ivec4 idBytes;    // the 32-bit pick id, one byte per component (little endian)
+    ivec4 id;         // x: 1-based item index
 } obj;
 
 void main()

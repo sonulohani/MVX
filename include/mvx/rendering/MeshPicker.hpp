@@ -13,6 +13,7 @@
 #include <QPoint>
 #include <QSize>
 
+#include <mvx/core/Math.hpp>
 #include <mvx/core/Result.hpp>
 #include <mvx/graphics/GraphicsContext.hpp>
 #include <mvx/rendering/Export.hpp>
@@ -21,9 +22,16 @@
 
 namespace mvx {
 
-/// GPU picking: renders every MeshItem of a snapshot into a 1x1 target, each
-/// with a unique id, through a projection cropped to the queried pixel, and
-/// reads the id back. Respects the view's layer mask, clip planes, back-face
+/// What a pick found: the entity and the exact world-space point on its surface.
+struct PickHit {
+    Entity entity;
+    Vec3 position; ///< world space, taken from the rasterized fragment at the pixel centre
+};
+
+/// GPU picking: renders every MeshItem of a snapshot into a 1x1 RGBA32F target
+/// through a projection cropped to the queried pixel. The fragment shader writes
+/// the world position (rgb) and the item's id (a); one readback returns both, so
+/// the hit point comes from the GPU depth test, never from a CPU ray cast. Respects the view's layer mask, clip planes, back-face
 /// culling and depth, so the answer is the entity you see at that pixel.
 ///
 /// Every MeshItem is pickable, including ones routed to custom renderers;
@@ -39,7 +47,7 @@ public:
     void release();
     [[nodiscard]] bool isInitialized() const noexcept;
 
-    using Callback = std::function<void(std::optional<Entity>)>;
+    using Callback = std::function<void(std::optional<PickHit>)>;
 
     /// Records the pick pass and the readback into `cb` (a frame the caller owns,
     /// outside any render pass). `view` must describe the full viewport the pixel

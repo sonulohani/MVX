@@ -103,6 +103,18 @@ public:
     [[nodiscard]] Result<std::optional<Entity>> pick(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
                                                      const PickOptions& options);
 
+    /// Like pick(), but also returns the world-space point on the surface, computed on the GPU.
+    [[nodiscard]] Result<std::optional<PickHit>> pickPoint(std::shared_ptr<const SceneRenderData> snapshot,
+                                                           Entity camera, const PickOptions& options);
+
+    /// GPU picking inside a host frame (Qt Quick): records the pick into `commandBuffer`
+    /// (outside any render pass, usually right after renderHosted) and returns at once.
+    /// `done` runs later, when the host's frame completes and the readback is available
+    /// (possibly never if the device goes away first); it runs on the render thread.
+    [[nodiscard]] Result<void> pickHosted(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
+                                          const PickOptions& options, QRhiCommandBuffer* commandBuffer,
+                                          MeshPicker::Callback done);
+
     /// Releases GPU state (renderers, mesh cache) without touching CPU assets;
     /// call before the graphics device goes away or is recreated.
     void releaseGpuResources();
@@ -114,6 +126,7 @@ public:
 private:
     friend class EngineBuilder;
     Engine() = default;
+    [[nodiscard]] Result<RenderView> pickView(const SceneRenderData& snapshot, Entity camera, const PickOptions& options);
     [[nodiscard]] Result<FrameStats> renderImpl(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
                                                 const RenderTargetInfo& target, QRhiCommandBuffer* hostCb,
                                                 const RenderOptions& options);

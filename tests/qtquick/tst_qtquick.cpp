@@ -230,6 +230,64 @@ private slots:
             10000);
         QCOMPARE(g_validationMessages.load(), 0);
     }
+
+    void sceneWindowPicksOnTheGpu()
+    {
+        if (!m_vulkanOk) {
+            if (qEnvironmentVariableIsSet("MVX_REQUIRE_GPU"))
+                QFAIL("no Vulkan instance");
+            QSKIP("no Vulkan instance");
+        }
+        g_validationMessages = 0;
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import MVX.QtQuick 1.0
+            Window {
+                id: win
+                width: 200; height: 200; color: "black"
+                property alias view: view
+                property alias ball: ball
+                Session { id: session }
+                MeshView { id: ball; session: session; shape: MeshView.Sphere; size: Qt.vector3d(60, 60, 60); color: "blue" }
+                SceneWindow { id: view; anchors.fill: parent; session: session
+                    Component.onCompleted: session.orbit.frame(Qt.vector3d(0, 0, 0), 30) }
+            }
+        )", QUrl("qrc:/pick.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> root(component.create());
+        auto* window = qobject_cast<QQuickWindow*>(root.get());
+        QVERIFY(window);
+        window->setVulkanInstance(&m_instance);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto* view = root->property("view").value<SceneWindow*>();
+        auto* ball = root->property("ball").value<MeshView*>();
+        QVERIFY(view && ball);
+        QVERIFY2(waitForFrames(view, 1), qPrintable(view->error()));
+
+        struct Answer { int id; bool hit; QVector3D point; uint entity; };
+        QList<Answer> answers;
+        connect(view, &SceneWindow::picked, this, [&](int id, bool hit, const QVector3D& p, uint e) { answers.append({id, hit, p, e}); });
+
+        const int onBall = view->pick(view->width() / 2, view->height() / 2);
+        const int offBall = view->pick(1, 1);
+        QVERIFY(onBall != offBall);
+        QTRY_COMPARE_WITH_TIMEOUT(answers.size(), 2, 10000);
+        for (const Answer& a : answers) {
+            if (a.id == onBall) {
+                QVERIFY(a.hit);
+                QCOMPARE(a.entity, ball->entityId());
+                // the centre ray hits the sphere's camera-facing pole, 30 mm from its centre (radius 30)
+                QVERIFY2(qAbs(a.point.length() - 30.0f) < 0.5f, qPrintable(QString::number(a.point.length())));
+            } else {
+                QCOMPARE(a.id, offBall);
+                QVERIFY(!a.hit);
+            }
+        }
+        QCOMPARE(g_validationMessages.load(), 0);
+    }
 };
 
 QTEST_MAIN(TstQtQuick)

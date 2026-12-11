@@ -224,18 +224,15 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
     return stats;
 }
 
-Result<std::optional<Entity>> Engine::pick(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
-                                           const PickOptions& options)
+Result<RenderView> Engine::pickView(const SceneRenderData& snapshot, Entity camera, const PickOptions& options)
 {
-    if (!snapshot)
-        return makeError(ErrorCode::InvalidArgument, "null snapshot");
     if (m_gpuReleased)
         return makeError(ErrorCode::NotInitialized, "GPU resources were released; call restoreGpuResources()");
     if (!m_picker.isInitialized()) {
         if (auto r = m_picker.initialize(*m_graphics); !r)
             return r.error();
     }
-    auto viewResult = RenderView::fromSnapshot(*snapshot, camera, options.viewport.width(), options.viewport.height(),
+    auto viewResult = RenderView::fromSnapshot(snapshot, camera, options.viewport.width(), options.viewport.height(),
                                                toMat4(m_graphics->clipSpaceCorrection()));
     if (!viewResult)
         return viewResult.error();
@@ -244,16 +241,27 @@ Result<std::optional<Entity>> Engine::pick(std::shared_ptr<const SceneRenderData
     view.clipPlaneCount = static_cast<int>(std::min<std::size_t>(options.clipPlanes.size(), RenderView::kMaxClipPlanes));
     for (int i = 0; i < view.clipPlaneCount; ++i)
         view.clipPlanes[i] = options.clipPlanes[static_cast<std::size_t>(i)];
+    return view;
+}
+
+Result<std::optional<PickHit>> Engine::pickPoint(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
+                                                 const PickOptions& options)
+{
+    if (!snapshot)
+        return makeError(ErrorCode::InvalidArgument, "null snapshot");
+    auto view = pickView(*snapshot, camera, options);
+    if (!view)
+        return view.error();
 
     auto cb = m_graphics->beginOffscreenFrame();
     if (!cb)
         return cb.error();
     m_meshCache->beginFrame(m_frameIndex);
-    std::optional<Entity> hit;
+    std::optional<PickHit> hit;
     bool completed = false;
-    auto recorded = m_picker.record(*m_meshCache, *snapshot, view, options.pixel, cb.value(),
-                                    [&](std::optional<Entity> e) {
-                                        hit = e;
+    auto recorded = m_picker.record(*m_meshCache, *snapshot, view.value(), options.pixel, cb.value(),
+                                    [&](std::optional<PickHit> h) {
+                                        hit = h;
                                         completed = true;
                                     });
     if (auto end = m_graphics->endOffscreenFrame(); !end)
@@ -263,6 +271,33 @@ Result<std::optional<Entity>> Engine::pick(std::shared_ptr<const SceneRenderData
     if (!completed)
         return makeError(ErrorCode::Unsupported, "the pick readback did not complete");
     return hit;
+}
+
+Result<std::optional<Entity>> Engine::pick(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
+                                           const PickOptions& options)
+{
+    auto r = pickPoint(std::move(snapshot), camera, options);
+    if (!r)
+        return r.error();
+    if (!r.value())
+        return std::optional<Entity>{};
+    return std::optional<Entity>{r.value()->entity};
+}
+
+Result<void> Engine::pickHosted(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
+                                const PickOptions& options, QRhiCommandBuffer* commandBuffer,
+                                MeshPicker::Callback done)
+{
+    if (!snapshot)
+        return makeError(ErrorCode::InvalidArgument, "null snapshot");
+    if (!commandBuffer)
+        return makeError(ErrorCode::InvalidArgument, "pickHosted needs the host's command buffer");
+    auto view = pickView(*snapshot, camera, options);
+    if (!view)
+        return view.error();
+    m_meshCache->beginFrame(m_frameIndex);
+    // The snapshot only has to outlive the recording: the picker copies the entities it needs.
+    return m_picker.record(*m_meshCache, *snapshot, view.value(), options.pixel, commandBuffer, std::move(done));
 }
 
 void Engine::releaseGpuResources()
