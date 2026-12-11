@@ -28,31 +28,58 @@ OffscreenTarget::create(GraphicsContext& ctx, QSize size, QRhiTexture::Format fo
                                        QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
     if (!t->m_color->create())
         return makeError(ErrorCode::ResourceCreationFailed, "offscreen colour texture creation failed");
-    t->m_depth = adopt(rhi->newTexture(QRhiTexture::D24S8, size, 1, QRhiTexture::RenderTarget));
-    if (!t->m_depth->create())
-        return makeError(ErrorCode::ResourceCreationFailed, "offscreen depth buffer creation failed");
+    t->m_colorRaw = t->m_color.get();
+    if (auto r = t->createDepthAndTargets(ctx); !r)
+        return r.error();
+    return t;
+}
 
-    QRhiTextureRenderTargetDescription desc{QRhiColorAttachment(t->m_color.get())};
+Result<std::unique_ptr<OffscreenTarget>> OffscreenTarget::wrap(GraphicsContext& ctx, QRhiTexture* color)
+{
+    if (!color)
+        return makeError(ErrorCode::InvalidArgument, "null colour texture");
+    if (!(color->flags() & QRhiTexture::RenderTarget))
+        return makeError(ErrorCode::InvalidArgument, "colour texture was not created with RenderTarget usage");
+    if (color->sampleCount() != 1)
+        return makeError(ErrorCode::Unsupported, "multisampled host targets are not supported yet");
+    std::unique_ptr<OffscreenTarget> t(new OffscreenTarget);
+    t->m_context = &ctx;
+    t->m_size = color->pixelSize();
+    t->m_colorRaw = color;
+    if (auto r = t->createDepthAndTargets(ctx); !r)
+        return r.error();
+    return t;
+}
+
+Result<void> OffscreenTarget::createDepthAndTargets(GraphicsContext& ctx)
+{
+    QRhi* rhi = ctx.rhi();
+    const QSize size = m_size;
     // A depth *texture* (not a renderbuffer): QRhi never stores renderbuffer contents,
     // and multi-pass graphs need depth to survive between passes.
-    desc.setDepthTexture(t->m_depth.get());
+    m_depth = adopt(rhi->newTexture(QRhiTexture::D24S8, size, 1, QRhiTexture::RenderTarget));
+    if (!m_depth->create())
+        return makeError(ErrorCode::ResourceCreationFailed, "offscreen depth buffer creation failed");
 
-    t->m_clearRt = adopt(rhi->newTextureRenderTarget(desc));
-    t->m_rpDesc = adopt(t->m_clearRt->newCompatibleRenderPassDescriptor());
-    t->m_clearRt->setRenderPassDescriptor(t->m_rpDesc.get());
-    if (!t->m_clearRt->create())
+    QRhiTextureRenderTargetDescription desc{QRhiColorAttachment(m_colorRaw)};
+    desc.setDepthTexture(m_depth.get());
+
+    m_clearRt = adopt(rhi->newTextureRenderTarget(desc));
+    m_rpDesc = adopt(m_clearRt->newCompatibleRenderPassDescriptor());
+    m_clearRt->setRenderPassDescriptor(m_rpDesc.get());
+    if (!m_clearRt->create())
         return makeError(ErrorCode::ResourceCreationFailed, "offscreen render target creation failed");
 
-    t->m_loadRt = adopt(rhi->newTextureRenderTarget(
+    m_loadRt = adopt(rhi->newTextureRenderTarget(
         desc, QRhiTextureRenderTarget::PreserveColorContents | QRhiTextureRenderTarget::PreserveDepthStencilContents));
-    t->m_loadRpDesc = adopt(t->m_loadRt->newCompatibleRenderPassDescriptor());
-    t->m_loadRt->setRenderPassDescriptor(t->m_loadRpDesc.get());
-    if (!t->m_loadRt->create())
+    m_loadRpDesc = adopt(m_loadRt->newCompatibleRenderPassDescriptor());
+    m_loadRt->setRenderPassDescriptor(m_loadRpDesc.get());
+    if (!m_loadRt->create())
         return makeError(ErrorCode::ResourceCreationFailed, "offscreen (load) render target creation failed");
 
-    t->m_bytes = static_cast<std::int64_t>(size.width()) * size.height() * 4 * 2; // colour + depth/stencil estimate
-    ctx.trackAllocation(t->m_bytes);
-    return t;
+    m_bytes = static_cast<std::int64_t>(size.width()) * size.height() * 4 * (m_color ? 2 : 1); // estimate
+    ctx.trackAllocation(m_bytes);
+    return {};
 }
 
 OffscreenTarget::~OffscreenTarget()

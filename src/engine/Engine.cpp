@@ -71,6 +71,24 @@ Result<FrameStats> Engine::render(Scene& scene, Entity camera, const RenderTarge
 Result<FrameStats> Engine::renderSnapshot(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
                                           const RenderTargetInfo& target, const RenderOptions& options)
 {
+    return renderImpl(std::move(snapshot), camera, target, nullptr, options);
+}
+
+Result<FrameStats> Engine::renderHosted(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
+                                        const RenderTargetInfo& target, QRhiCommandBuffer* commandBuffer,
+                                        const RenderOptions& options)
+{
+    if (!commandBuffer)
+        return makeError(ErrorCode::InvalidArgument, "renderHosted needs the host's command buffer");
+    if (options.readback)
+        return makeError(ErrorCode::Unsupported, "readback is not available for host-managed frames");
+    return renderImpl(std::move(snapshot), camera, target, commandBuffer, options);
+}
+
+Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
+                                      const RenderTargetInfo& target, QRhiCommandBuffer* hostCb,
+                                      const RenderOptions& options)
+{
     const auto t0 = std::chrono::steady_clock::now();
     if (!snapshot)
         return makeError(ErrorCode::InvalidArgument, "null snapshot");
@@ -87,10 +105,15 @@ Result<FrameStats> Engine::renderSnapshot(std::shared_ptr<const SceneRenderData>
     view.layerMask = options.layerMask;
     view.clearColor = m_config.rendering.clearColor;
 
-    auto cbResult = m_graphics->beginOffscreenFrame();
-    if (!cbResult)
-        return cbResult.error();
-    QRhiCommandBuffer* cb = cbResult.value();
+    // Host-managed: the caller owns the frame and its command buffer (outside any
+    // render pass). Otherwise the engine runs its own offscreen frame.
+    QRhiCommandBuffer* cb = hostCb;
+    if (!cb) {
+        auto cbResult = m_graphics->beginOffscreenFrame();
+        if (!cbResult)
+            return cbResult.error();
+        cb = cbResult.value();
+    }
 
     FrameStats stats;
     stats.graphRecompiled = std::exchange(m_graphJustCompiled, false);
@@ -123,8 +146,10 @@ Result<FrameStats> Engine::renderSnapshot(std::shared_ptr<const SceneRenderData>
         cb->resourceUpdate(rb);
     }
 
-    if (auto end = m_graphics->endOffscreenFrame(); !end)
-        return end.error();
+    if (!hostCb) {
+        if (auto end = m_graphics->endOffscreenFrame(); !end)
+            return end.error();
+    }
 
     stats.meshUploads = static_cast<std::uint32_t>(m_meshCache->uploadCount() - uploadsBefore);
     stats.cpuMilliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();

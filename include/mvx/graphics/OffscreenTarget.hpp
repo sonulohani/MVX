@@ -34,12 +34,18 @@ public:
     create(GraphicsContext& context, QSize size,
            QRhiTexture::Format colorFormat = QRhiTexture::RGBA8);
 
+    /// Renders into a colour texture owned by someone else (for example a
+    /// `QQuickRhiItem`'s texture). Only depth and the render targets are owned.
+    /// The texture must have been created with `QRhiTexture::RenderTarget`, must
+    /// outlive this object, and must not be recreated while it is in use.
+    [[nodiscard]] static Result<std::unique_ptr<OffscreenTarget>> wrap(GraphicsContext& context, QRhiTexture* color);
+
     ~OffscreenTarget();
     OffscreenTarget(const OffscreenTarget&) = delete;
     OffscreenTarget& operator=(const OffscreenTarget&) = delete;
 
     [[nodiscard]] QSize size() const noexcept { return m_size; }
-    [[nodiscard]] QRhiTexture* colorTexture() const noexcept { return m_color.get(); }
+    [[nodiscard]] QRhiTexture* colorTexture() const noexcept { return m_colorRaw; }
     [[nodiscard]] QRhiTexture* depthStencil() const noexcept { return m_depth.get(); }
     /// Render target whose passes clear (use for the first pass).
     [[nodiscard]] QRhiTextureRenderTarget* clearTarget() const noexcept { return m_clearRt.get(); }
@@ -54,10 +60,12 @@ public:
 
 private:
     OffscreenTarget() = default;
+    [[nodiscard]] Result<void> createDepthAndTargets(GraphicsContext& context);
 
     GraphicsContext* m_context = nullptr;
     QSize m_size;
-    RhiPtr<QRhiTexture> m_color;
+    RhiPtr<QRhiTexture> m_color;   // empty when the colour texture is external
+    QRhiTexture* m_colorRaw = nullptr;
     RhiPtr<QRhiTexture> m_depth;
     RhiPtr<QRhiRenderPassDescriptor> m_rpDesc;
     RhiPtr<QRhiRenderPassDescriptor> m_loadRpDesc;

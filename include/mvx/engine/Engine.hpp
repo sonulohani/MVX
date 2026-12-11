@@ -72,6 +72,15 @@ public:
                                                     const RenderTargetInfo& target,
                                                     const RenderOptions& options = {});
 
+    /// Renders into the host's frame: `commandBuffer` belongs to a frame the host
+    /// (for example Qt Quick) is recording and must be outside any render pass.
+    /// The engine records its passes into it and does not begin or end a frame.
+    /// `options.readback` is not supported here. The target usually comes from
+    /// `OffscreenTarget::wrap()` over the host's texture.
+    [[nodiscard]] Result<FrameStats> renderHosted(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
+                                                  const RenderTargetInfo& target, QRhiCommandBuffer* commandBuffer,
+                                                  const RenderOptions& options = {});
+
     /// Releases GPU state (renderers, mesh cache) without touching CPU assets;
     /// call before the graphics device goes away or is recreated.
     void releaseGpuResources();
@@ -83,6 +92,9 @@ public:
 private:
     friend class EngineBuilder;
     Engine() = default;
+    [[nodiscard]] Result<FrameStats> renderImpl(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
+                                                const RenderTargetInfo& target, QRhiCommandBuffer* hostCb,
+                                                const RenderOptions& options);
 
     EngineConfig m_config;
     Log m_log;
