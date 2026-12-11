@@ -66,12 +66,14 @@ include(Dependencies)
 
 add_subdirectory(src)
 
+# The consumer-extension sources are shared by the example and the tests, so
+# examples/ is configured when either is requested.
+if(MVX_BUILD_EXAMPLES OR MVX_BUILD_TESTS)
+    add_subdirectory(examples)
+endif()
 if(MVX_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
-endif()
-if(MVX_BUILD_EXAMPLES)
-    add_subdirectory(examples)
 endif()
 
 if(MVX_INSTALL AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/cmake/MVXInstall.cmake")
