@@ -30,6 +30,10 @@ function(mvx_add_module name)
         VERSION ${PROJECT_VERSION}
         SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
     target_compile_features(${target} PUBLIC cxx_std_20)
+    if(MSVC AND BUILD_SHARED_LIBS)
+        # Private STL members of exported classes are an accepted pattern here.
+        target_compile_options(${target} PUBLIC /wd4251 /wd4275)
+    endif()
 
     include(GenerateExportHeader)
     set(gen_dir "${CMAKE_BINARY_DIR}/generated")

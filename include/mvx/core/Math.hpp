@@ -199,7 +199,7 @@ struct Transform {
 [[nodiscard]] MVX_CORE_EXPORT std::optional<Transform> decompose(const Mat4& m, double tolerance = 1e-9);
 
 /// Right-handed perspective, OpenGL clip convention (z in [-1, 1]).
-/// Apply QRhi::clipSpaceCorrMatrix() on top for the actual backend.
+/// The rendering layer applies the backend clip-space correction on top.
 [[nodiscard]] MVX_CORE_EXPORT Mat4 perspective(double fovYRadians, double aspect, double nearPlane, double farPlane);
 /// Right-handed orthographic, OpenGL clip convention.
 [[nodiscard]] MVX_CORE_EXPORT Mat4 orthographic(double left, double right, double bottom, double top,
