@@ -38,6 +38,15 @@ public:
     /// Replaces the default render pipeline (Opaque + Transparent).
     EngineBuilder& setRenderGraph(RenderGraph graph);
 
+    /// Builds the engine as a further view of `resources`' device (see Engine::sharedResources()): same
+    /// rhi::Device, GPU meshes, volume textures and memory accounting, own render state (targets, uniform
+    /// buffers, picking, frame counters). The device lives until the last engine using it is gone. Takes
+    /// precedence over useExternalContext(). Without setMeshProvider() the engine also adopts the mesh
+    /// provider of the engine the resources came from (so handles mean the same in both and meshes are shared).
+    EngineBuilder& useSharedResources(std::shared_ptr<SharedGpuResources> resources);
+    /// Shorthand for useSharedResources(other.sharedResources()) that also adopts `other`'s mesh provider.
+    EngineBuilder& shareResourcesWith(Engine& other);
+
     /// Typed factory: T is constructed from `const RendererFactoryContext&` if
     /// possible, otherwise default-constructed.
     template<class T>
@@ -54,12 +63,14 @@ public:
     EngineBuilder& addRenderer(std::unique_ptr<IRenderer> renderer);
     EngineBuilder& addRendererFactory(RendererFactory factory);
 
-    /// Registers extraction of an application component into render-side data.
+    /// Registers extraction of an application component into render-side data. By default the item of an
+    /// entity the scene did not change is reused (ExtractMode::Incremental); pass ExtractMode::EveryExtraction
+    /// when `fn` reads anything besides the entity itself.
     template<class Component, class Item, class Fn>
-    EngineBuilder& addExtractor(Fn fn)
+    EngineBuilder& addExtractor(Fn fn, ExtractMode mode = ExtractMode::Incremental)
     {
         m_extractorSetup.push_back(
-            [fn = std::move(fn)](SceneExtractor& e) { e.registerExtractor<Component, Item>(fn); });
+            [fn = std::move(fn), mode](SceneExtractor& e) { e.registerExtractor<Component, Item>(fn, mode); });
         return *this;
     }
 
@@ -80,6 +91,9 @@ private:
     LoggerPtr m_logger;
     std::shared_ptr<IMeshProvider> m_meshProvider;
     std::optional<rhi::NativeDeviceHandles> m_externalDevice;
+    std::shared_ptr<SharedGpuResources> m_sharedResources;
+    std::shared_ptr<IMeshProvider> m_sharedProvider;
+    MeshLibrary* m_sharedDefaultLibrary = nullptr;
     std::optional<RenderGraph> m_graph;
     std::vector<RendererFactory> m_rendererFactories;
     std::vector<std::function<void(SceneExtractor&)>> m_extractorSetup;

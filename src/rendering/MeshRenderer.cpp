@@ -133,7 +133,7 @@ struct MeshRenderer::Impl {
             if (!peelFlagFirst->create() || !peelFlagNext->create())
                 return nullptr;
         }
-        rhi::Texture* prev = layer == 0 ? peel->depthTexture(1) : peel->depthTexture((layer - 1) & 1);
+        rhi::Texture* prev = layer == 0 ? peel->opaqueDepth() : peel->depthTexture(layer - 1);
         rhi::Buffer* flag = layer == 0 ? peelFlagFirst.get() : peelFlagNext.get();
         const auto key = std::make_tuple<const void*, const void*, const void*>(prev, peel->opaqueDepth(), flag);
         if (auto it = peelSrbs.find(key); it != peelSrbs.end())

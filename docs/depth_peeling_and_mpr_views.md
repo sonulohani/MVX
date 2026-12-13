@@ -13,6 +13,9 @@ blending or the approximation of weighted-blended OIT.
 * `RenderConfig::depthPeelLayers` (1..8, default 4) bounds the number of translucent surfaces per pixel that are
   resolved exactly; anything deeper is dropped, which is the documented trade-off. The cost is one geometry pass
   per layer.
+* Each layer keeps its own D32F depth texture. After peeling, ranged contributors (volumes, CSG) are drawn back to
+  front as slabs between consecutive layer depths and composited with the layers; lines (`categories::Annotation`)
+  are drawn last. See [unified_transparency.md](unified_transparency.md).
 * Opaque depth is a `D32F` texture (the offscreen target's depth format changed from D24S8 for this reason).
 * **Falls back to sorted blending, with a warning,** when the target is multisampled or has no depth texture.
 * Needs `RenderConfig::sampleCount == 1`.

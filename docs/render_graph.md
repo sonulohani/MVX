@@ -97,3 +97,6 @@ reorder passes that have no declared relation beyond registration order.
 `Engine::setRenderGraph(RenderGraph)` replaces the graph; the
 `DefaultPipeline::create()` helper is only a convenience that builds
 `OpaquePass` on the view colour/depth. Applications can build any graph.
+`addTranslucentPasses(graph, mode)` appends the passes of one transparency mode and
+`addTranslucentPassesForAllModes(graph)` appends all (inactive ones are no-ops), as `makeCsgRenderGraph()` does.
+Frame-end hooks run via `IRenderer::finishFrame()` after the graph executes.

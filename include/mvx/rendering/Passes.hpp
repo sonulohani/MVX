@@ -27,7 +27,9 @@ private:
     ResourceId m_color, m_depth;
 };
 
-/// Draws the transparent queue (back to front, alpha blended) over the opaque result.
+/// Draws the transparent queue (back to front, alpha blended) over the opaque result. Entries of different
+/// renderers (meshes, volumes, CSG) interleave by sort key. In TransparencyMode::Sorted it also draws
+/// categories::Annotation last. Records the opaque depth copy (OpaqueDepth) before its render pass.
 class MVX_RENDERING_EXPORT TransparentPass final : public IRenderPass {
 public:
     TransparentPass(ResourceId color, ResourceId depth) : m_color(color), m_depth(depth) {}
@@ -75,7 +77,8 @@ private:
 };
 
 /// Depth peeling: renders categories::Peeled once per layer (nearest first) into
-/// separate images, then blends the layers over the view colour back to front.
+/// separate images, then blends the layers over the view colour back to front, drawing the depth-bounded
+/// contributors (categories::Slab: volumes, CSG) between the layers they fall between, and finally categories::Annotation.
 /// Does nothing when peeling is inactive or nothing was submitted.
 class MVX_RENDERING_EXPORT DepthPeelPass final : public IRenderPass {
 public:
@@ -91,6 +94,13 @@ public:
 private:
     ResourceId m_color, m_depth;
 };
+
+/// Appends the translucent stage of `mode` (Sorted: TransparentPass; WeightedBlended: TransparentPass, OIT accumulate
+/// and composite; DepthPeeling: TransparentPass, DepthPeelPass) to a graph that already has its opaque passes.
+MVX_RENDERING_EXPORT void addTranslucentPasses(RenderGraph& graph, TransparencyMode mode);
+/// Appends the translucent passes of every mode; each is a no-op unless the engine's effective mode (see
+/// FramePrepareContext::transparencyMode()) is its own. For graphs built before the mode is known (makeCsgRenderGraph).
+MVX_RENDERING_EXPORT void addTranslucentPassesForAllModes(RenderGraph& graph);
 
 [[nodiscard]] MVX_RENDERING_EXPORT RenderGraph makeDefaultRenderGraph();
 /// Opaque, sorted transparent, then DepthPeelPass.

@@ -23,7 +23,7 @@ OffscreenTarget::create(GraphicsContext& ctx, Size size, rhi::Texture::Format fo
 
     rhi::Device* dev = ctx.rhi();
     std::unique_ptr<OffscreenTarget> t(new OffscreenTarget);
-    t->m_context = &ctx;
+    t->m_shared = ctx.sharedResources();
     t->m_size = size;
 
     t->m_color = adopt(dev->newTexture(format, size, 1, rhi::Texture::RenderTarget | rhi::Texture::UsedAsTransferSource));
@@ -44,7 +44,7 @@ Result<std::unique_ptr<OffscreenTarget>> OffscreenTarget::wrap(GraphicsContext& 
     if (color->sampleCount() != 1)
         return makeError(ErrorCode::Unsupported, "multisampled host targets are not supported yet");
     std::unique_ptr<OffscreenTarget> t(new OffscreenTarget);
-    t->m_context = &ctx;
+    t->m_shared = ctx.sharedResources();
     t->m_size = color->pixelSize();
     t->m_colorRaw = color;
     if (auto r = t->createDepthAndTargets(ctx, sampleCount); !r)
@@ -111,8 +111,8 @@ Result<void> OffscreenTarget::createDepthAndTargets(GraphicsContext& ctx, int sa
 
 OffscreenTarget::~OffscreenTarget()
 {
-    if (m_context)
-        m_context->trackAllocation(-m_bytes);
+    if (auto shared = m_shared.lock())
+        shared->trackAllocation(-m_bytes);
 }
 
 void enqueueTextureReadback(rhi::ResourceUpdateBatch* batch, rhi::Texture* texture, std::function<void(Image)> done)

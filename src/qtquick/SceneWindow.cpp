@@ -270,10 +270,17 @@ private:
             return;
         m_dirty = false;
         m_publishedFrames = m_frames;
+        SceneWindow::GpuStats gpu;
+        if (m_engine) {
+            gpu.memoryBytes = m_engine->graphics().trackedGpuBytes();
+            gpu.meshBytes = m_engine->gpuMeshes().residentBytes();
+            gpu.meshUploads = m_engine->gpuMeshes().uploadCount();
+            gpu.deviceViews = m_engine->graphics().sharedResources()->viewCount();
+        }
         QMetaObject::invokeMethod(
-            m_owner.data(), [owner = m_owner, error = m_error, sceneError = m_sceneError, frames = m_frames] {
+            m_owner.data(), [owner = m_owner, error = m_error, sceneError = m_sceneError, frames = m_frames, gpu] {
                 if (owner)
-                    owner->reportRenderState(error, sceneError, frames);
+                    owner->reportRenderState(error, sceneError, frames, gpu);
             },
             Qt::QueuedConnection);
     }
@@ -336,8 +343,12 @@ void SceneWindow::setInteractive(bool interactive)
     emit interactiveChanged();
 }
 
-void SceneWindow::reportRenderState(const QString& error, const QString& sceneError, int frames)
+void SceneWindow::reportRenderState(const QString& error, const QString& sceneError, int frames, const GpuStats& gpu)
 {
+    if (!(gpu == m_gpu)) {
+        m_gpu = gpu;
+        emit gpuStatsChanged();
+    }
     if (sceneError != m_sceneError) {
         m_sceneError = sceneError;
         emit sceneErrorChanged();

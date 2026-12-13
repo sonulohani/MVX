@@ -6,3 +6,5 @@ target_include_directories(tst_mpr PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common
 mvx_add_test(tst_brick_streamer SOURCES tst_brick_streamer.cpp LINK MVX::Volume)
 mvx_add_test(tst_streaming GPU SOURCES tst_streaming.cpp LINK MVX::Volume MVX::Engine)
 target_include_directories(tst_streaming PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)
+mvx_add_test(tst_volume_composite GPU SOURCES tst_volume_composite.cpp LINK MVX::Volume MVX::Engine)
+target_include_directories(tst_volume_composite PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)

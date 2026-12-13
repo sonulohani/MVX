@@ -41,9 +41,11 @@ public:
     void prepare(const RenderScene& scene, FramePrepareContext& context) override;
     void render(RenderContext& context, const RenderQueue& queue) override;
     void releaseResources(GraphicsContext& graphics) override;
+    /// Picks the visible CSG result at a pixel (docs/gpu_csg.md, "Picking"); see IRenderer::pick().
+    [[nodiscard]] bool pick(const RendererPickRequest& request, RendererPickCallback done) override;
 
-    /// Called by CsgResolvePass after the last CSG draw (outside a render pass): schedules the counter readback.
-    void finishFrame(rhi::CommandBuffer* commandBuffer);
+    /// Called by the engine after the frame's passes (outside a render pass): schedules the counter readback.
+    void finishFrame(rhi::CommandBuffer* commandBuffer) override;
 
     /// True when the last prepare() queued CSG work.
     [[nodiscard]] bool active() const noexcept;
@@ -75,7 +77,9 @@ private:
 };
 
 /// Resolves the collected fragments with a full-screen draw. `translucent == false` draws the pixels whose stack
-/// ends in an opaque surface (depth writes); `true` blends the translucent stacks and recycles the storage.
+/// ends in an opaque surface (depth writes). `translucent == true` does nothing since unified transparency: the
+/// translucent stacks are drawn by the engine's translucent passes (sorted queue, OIT or depth-peeling slabs) through
+/// FramePrepareContext::submitTranslucent(); the class stays so existing graphs keep compiling.
 class MVX_CSG_EXPORT CsgResolvePass final : public IRenderPass {
 public:
     CsgResolvePass(ResourceId color, ResourceId depth, bool translucent)
@@ -98,7 +102,9 @@ private:
     bool m_translucent;
 };
 
-/// Opaque meshes, CSG collect + opaque resolve, translucent meshes, CSG translucent resolve.
+/// Opaque meshes, CSG collect + opaque resolve, then the translucent passes of every transparency mode (each is a
+/// no-op unless EngineConfig::rendering.transparency selects it): CSG results interleave with ordinary translucent
+/// meshes and volumes. See docs/unified_transparency.md.
 [[nodiscard]] MVX_CSG_EXPORT RenderGraph makeCsgRenderGraph();
 
 } // namespace mvx

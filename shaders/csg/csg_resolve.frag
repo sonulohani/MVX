@@ -10,7 +10,13 @@
 // result surface whenever membership in the remaining solid changes, apply the base's surface mode, drop
 // everything behind the first opaque surface and composite the rest back to front.
 
+#ifdef MVX_OIT
+// Weighted blended OIT (docs/unified_transparency.md): the stack is one fragment at its nearest surface.
+layout(location = 0) out vec4 accumColor;
+layout(location = 1) out vec4 coverage;
+#else
 layout(location = 0) out vec4 fragColor;
+#endif
 
 layout(std140, binding = 0) uniform ViewData {
     mat4 viewProj;
@@ -20,7 +26,7 @@ layout(std140, binding = 0) uniform ViewData {
     vec4 lightDir;
     vec4 lightColor;
     uvec4 dims;   // x: width, y: height, z: fragments per pixel, w: bases
-    vec4 params;  // x: tolerance abs, y: tolerance rel, z: max layers, w: pass
+    vec4 params;  // x: tolerance abs, y: tolerance rel, z: max layers, w: pass (0 opaque, 1 translucent and last, 2 translucent)
 } v;
 
 layout(std140, binding = 1) uniform Tables {
@@ -31,6 +37,14 @@ layout(std140, binding = 1) uniform Tables {
     uvec4 baseInfo[8];    // x: mode (0 front, 1 front and back, 2 all), y: first operand index, z: operand count
     uvec4 baseMasks[8];   // x: subtract mask, y: paint mask (local bits)
 } t;
+
+// Depth interval of this draw (translucent passes): see TranslucentRange in Renderer.hpp.
+layout(binding = 5) uniform sampler2D opaqueDepthTex;  // R32F copy of the opaque depth (1 = nothing)
+layout(binding = 6) uniform sampler2D nearDepthTex;    // exclusive lower bound (depth-peeling slabs)
+layout(binding = 7) uniform sampler2D farDepthTex;     // exclusive upper bound
+layout(std140, binding = 8) uniform SlabData {
+    vec4 bounds;  // x: 1 when nearDepthTex bounds the stack, y: 1 when farDepthTex does
+} slab;
 
 struct Rec {
     float viewDepth;
@@ -124,9 +138,10 @@ void main()
     uint pixel = px.y * v.dims.x + px.x;
     uint total = counts[pixel];
     bool translucentPass = v.params.w > 0.5;
+    bool lastDraw = v.params.w > 0.5 && v.params.w < 1.5;   // the frame's final translucent draw recycles the storage
     if (total == 0u)
         discard;
-    if (translucentPass) {
+    if (lastDraw) {
         counts[pixel] = 0u;  // consumed: the next frame starts empty
         if (total > v.dims.z)
             atomicAdd(stats[1], 1u);
@@ -231,7 +246,7 @@ void main()
         }
     }
 
-    if (translucentPass && truncated)
+    if (lastDraw && truncated)
         atomicAdd(stats[2], 1u);
     if (surfCount == 0)
         discard;
@@ -249,12 +264,39 @@ void main()
     if (anyOpaque == translucentPass)
         discard;
 
+    if (translucentPass) {
+        // keep the surfaces inside this draw's depth interval: (near bound, min(far bound, opaque depth))
+        ivec2 pxi = ivec2(gl_FragCoord.xy);
+        float zFar = texelFetch(opaqueDepthTex, pxi, 0).r;
+        if (slab.bounds.y > 0.5)
+            zFar = min(zFar, texelFetch(farDepthTex, pxi, 0).r);
+        float zNear = slab.bounds.x > 0.5 ? texelFetch(nearDepthTex, pxi, 0).r : -1.0;
+        int kept = 0;
+        for (int s = 0; s < surfCount; ++s)
+            if (surfs[s].ndcDepth > zNear && surfs[s].ndcDepth < zFar)
+                surfs[kept++] = surfs[s];
+        surfCount = kept;
+        if (surfCount == 0)
+            discard;
+        last = surfCount - 1;
+    }
+
     vec2 ndcXY = gl_FragCoord.xy / vec2(v.dims.xy) * 2.0 - 1.0;
     vec4 acc = vec4(0.0);  // premultiplied, composited back to front
     for (int s = last; s >= 0; --s) {
         vec4 c = shade(surfs[s], ndcXY);
         acc = vec4(c.rgb * c.a, c.a) + acc * (1.0 - c.a);
     }
+#ifdef MVX_OIT
+    float a = acc.a;
+    if (a <= 0.0)
+        discard;
+    float z = surfs[0].viewDepth;                              // mm
+    float w = a * clamp(0.03 / (1e-5 + pow(z / 200.0, 4.0)), 1e-2, 3e3);
+    accumColor = vec4(acc.rgb * w, a * w);                     // blended additively
+    coverage = vec4(a);                                        // c' = a + c * (1 - a)
+#else
     fragColor = acc;
-    gl_FragDepth = surfs[0].ndcDepth;  // the whole stack is depth-tested as one fragment
+    gl_FragDepth = surfs[0].ndcDepth;  // opaque stacks: the whole stack is depth-tested as one fragment
+#endif
 }

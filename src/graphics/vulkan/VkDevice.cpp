@@ -417,6 +417,8 @@ void Device::Impl::beginFrameCommon(FrameKind kind)
     currentSlot = idx;
     recycleSlot(s);
     ++frameCounter;
+    ++recordingSerial;
+    hostedOpen = false;   // a hosted frame begun later opens its own host frame
     inFrame = true;
     frameKind = kind;
 }
@@ -886,11 +888,26 @@ Device::FrameOpResult Device::endOffscreenFrame()
     return FrameOpSuccess;
 }
 
-Device::FrameOpResult Device::beginHostedFrame(void* vkCommandBuffer, CommandBuffer** out)
+Device::FrameOpResult Device::beginHostedFrame(void* vkCommandBuffer, CommandBuffer** out, const void* viewId)
 {
     if (d->inFrame || !vkCommandBuffer)
         return FrameOpError;
-    d->beginFrameCommon(Impl::FrameKind::Hosted);
+    const auto cmd = static_cast<VkCommandBuffer>(vkCommandBuffer);
+    const bool join = viewId && d->hostedOpen && d->hostedCmd == cmd &&
+                      std::find(d->hostedViews.begin(), d->hostedViews.end(), viewId) == d->hostedViews.end();
+    if (join) {
+        // Another view recording into the same host frame: same slot, nothing is recycled.
+        ++d->recordingSerial;
+        d->inFrame = true;
+        d->frameKind = Impl::FrameKind::Hosted;
+    } else {
+        d->beginFrameCommon(Impl::FrameKind::Hosted);
+        d->hostedOpen = viewId != nullptr;
+        d->hostedCmd = cmd;
+        d->hostedViews.clear();
+    }
+    if (viewId)
+        d->hostedViews.push_back(viewId);
     d->activeCmd = static_cast<VkCommandBuffer>(vkCommandBuffer);
     if (!d->cb)
         d->cb.reset(new CommandBuffer(this));
@@ -898,6 +915,31 @@ Device::FrameOpResult Device::beginHostedFrame(void* vkCommandBuffer, CommandBuf
     d->cb->impl()->cmd = d->activeCmd;
     *out = d->cb.get();
     return FrameOpSuccess;
+}
+
+Device::RecordingStamp Device::recordingStamp() const noexcept
+{
+    RecordingStamp s;
+    if (!d->inFrame)
+        return s;
+    s.recording = d->recordingSerial;
+    s.epoch = d->frameCounter;
+    s.command = d->activeCmd;
+    s.synchronous = d->frameKind != Impl::FrameKind::Hosted;
+    return s;
+}
+
+bool Device::isAvailable(const RecordingStamp& stamp) const noexcept
+{
+    if (stamp.recording == 0)
+        return true;
+    if (d->inFrame && stamp.recording == d->recordingSerial)
+        return true;   // same recording: the upload is recorded before the use
+    if (stamp.synchronous)
+        return true;   // the offscreen frame completed, the swap-chain frame was submitted before any later one
+    if (d->inFrame && d->frameKind == Impl::FrameKind::Hosted)
+        return true;   // hosts submit their command buffers in recording order
+    return d->frameCounter - stamp.epoch >= d->slots.size();   // the hosted frame is known to have finished
 }
 
 Device::FrameOpResult Device::endHostedFrame()

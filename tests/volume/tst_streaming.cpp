@@ -17,6 +17,7 @@
 
 #include <mvx/engine/EngineBuilder.hpp>
 #include <mvx/imaging/Phantom.hpp>
+#include <mvx/rendering/MeshRenderer.hpp>
 #include <mvx/volume/StreamingVolumeRenderer.hpp>
 #include <mvx/volume/VolumeRenderer.hpp>
 
@@ -49,6 +50,7 @@ bool setupRig(Rig& rig, int brickSize = kBrick)
     builder.setConfig(cfg).setLogger(test::testLog().logger());
     builder.addExtractor<VolumeComponent, VolumeItem>(volumeExtractor())
         .addExtractor<StreamedVolumeComponent, StreamedVolumeItem>(streamedVolumeExtractor());
+    builder.addRenderer<MeshRenderer>();
     builder.addRenderer(std::make_unique<VolumeRenderer>(rig.whole));
     auto streaming = std::make_unique<StreamingVolumeRenderer>(rig.bricks, rig.control);
     rig.renderer = streaming.get();
@@ -229,6 +231,45 @@ private slots:
             const double diff = meanDifference(whole, streamed);
             QVERIFY2(diff < 2.0, qPrintable(QStringLiteral("mode %1: mean difference %2").arg(int(l.mode)).arg(diff)));
         }
+        QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+    }
+
+    // Opaque and translucent meshes composite with a streamed volume exactly as with a whole one
+    // (docs/unified_transparency.md): same pictures, and the covered pixels show the box.
+    void meshesCompositeWithStreamedVolumesLikeWithWholeOnes()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        Rig rig;
+        QVERIFY(setupRig(rig));
+        const auto addBox = [&](Vec3 size, Vec3 centre, Vec4f colour, float opacity) {
+            auto mesh = rig.engine->meshLibrary()->add(primitives::makeBox(size));
+            const Entity e = rig.scene.createEntity("box");
+            rig.scene.addComponent<MeshComponent>(e, MeshComponent{mesh.value()});
+            MaterialComponent m;
+            m.shading = ShadingModel::Unlit;
+            m.baseColor = colour;
+            m.opacity = opacity;
+            rig.scene.addComponent<MaterialComponent>(e, m);
+            rig.scene.setLocalTransform(e, Transform::fromTranslation(centre));
+        };
+        addBox({20, 20, 20}, {19, 0, 40}, {0.1f, 0.2f, 0.9f, 1}, 1.0f);      // opaque, inside the volume (z 30..50), in front of the bone sphere at x = 19
+        addBox({90, 90, 2}, {0, 0, 80}, {0.1f, 0.9f, 0.1f, 1}, 0.5f);        // translucent, in front of the volume
+        Look look;
+        look.window = WindowLevel::bone();
+        // only dense material (bone) is visible
+        look.tf = TransferFunction({{0.0, {1, 0, 0, 0}}, {0.5, {1, 0, 0, 0}}, {0.6, {1, 0.2f, 0, 1}}, {1.0, {1, 1, 0, 1}}});
+        showWhole(rig, look);
+        const Image whole = renderOnce(rig);
+        showStreamed(rig, look);
+        Image streamed;
+        QVERIFY(renderSettled(rig, streamed));
+        const double diff = meanDifference(whole, streamed);
+        QVERIFY2(diff < 2.0, qPrintable(QStringLiteral("mean difference %1").arg(diff)));
+        // the box hides the bone sphere behind it: blue seen through the green plate, nothing red from the volume
+        const test::Color c = test::pixelColor(streamed, static_cast<int>(64 + 0.8 * 19), 64);
+        QVERIFY2(c.blue() > c.red() + 40 && c.blue() > 100, qPrintable(c.name()));
+        QVERIFY(test::pixelColor(streamed, static_cast<int>(64 + 0.8 * 19), static_cast<int>(64 + 0.8 * 13)).red() > 60); // just outside the box: the bone shows
         QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
     }
 

@@ -45,7 +45,14 @@ returns the entity visible at a pixel (top-left origin) or `nullopt`;
 cropped to that pixel; the fragment shader writes the world position (rgb) and the
 item id (a), and one readback returns both. The point therefore comes from the GPU
 rasterizer and depth test (no CPU ray casting), and the cost is independent of
-viewport size. Limits: meshes only; the point has float precision.
+viewport size. The point has float precision.
+
+`PickHit` also carries `surface` (`PickSurface::Mesh` for ordinary meshes), `tool`, `normal` and `hasNormal`;
+they are only filled for non-mesh results such as CSG (see docs/gpu_csg.md, "Picking"). Engine picking calls the
+optional `IRenderer::pick()` hook of every registered renderer after the mesh picker and returns the hit nearest to
+the camera, so custom renderers can take part. For triangle id, barycentric coordinates, nearest vertex and
+mesh-space position of a hit use the CPU helper `pickSurfaceCoordinates(hit, snapshot, meshProvider)`
+(`<mvx/rendering/PickCoordinates.hpp>`); it does a brute-force nearest-triangle search over the mesh data.
 
 `Engine::pickHosted(snapshot, camera, options, commandBuffer, callback)` records the same
 pass into a host frame (Qt Quick) and answers through the callback once the host's
@@ -63,4 +70,5 @@ view colour. The result is order independent and approximate (weights depend
 on the distance from the eye in mm). Requirements: single-sampled target, device
 with 2 colour attachments and RGBA16F/R16F targets; otherwise the engine logs one
 warning and draws sorted. Custom renderers opt in by checking
-`FramePrepareContext::oitRenderPassDescriptor()`.
+`FramePrepareContext::oitRenderPassDescriptor()`. Volumes and CSG results join the same mode through
+`FramePrepareContext::submitTranslucent()`; see [unified_transparency.md](unified_transparency.md).

@@ -177,6 +177,10 @@ public:
     /// VkImageView (colour or depth aspect) usable for sampling; 0 before create().
     [[nodiscard]] std::uint64_t nativeImageView() const;
 
+    /// Unique per create()/createFrom() (0 before). Lets caches that key on a texture detect that the
+    /// object was recreated or replaced, which a raw pointer cannot (addresses get reused).
+    [[nodiscard]] std::uint64_t serial() const noexcept { return m_serial; }
+
     [[nodiscard]] static bool isDepthFormat(Format f) noexcept { return f >= D16; }
     [[nodiscard]] static int bytesPerPixel(Format f) noexcept;
 
@@ -191,6 +195,7 @@ private:
     int m_depth;
     int m_samples;
     Flags m_flags;
+    std::uint64_t m_serial = 0;
     std::unique_ptr<Impl> d;
 };
 
@@ -760,7 +765,13 @@ public:
 
     /// Frame recorded into a host's VkCommandBuffer (outside any render pass). MVX never submits it.
     /// Readbacks complete (and retired resources are freed) once `hostFramesInFlight + 1` more host frames began.
-    FrameOpResult beginHostedFrame(void* vkCommandBuffer, CommandBuffer** cb);
+    ///
+    /// Several views can share this Device (see GraphicsContext::adopt). `viewId` identifies the caller (any
+    /// stable address, nullptr = anonymous): a begin with the same command buffer as the previous one by a view
+    /// that has not begun in the open host frame belongs to that host frame and does not advance the frame
+    /// slot; every other begin starts a new host frame. Frames of one host frame must be recorded one after the
+    /// other (begin/end pairs), not nested.
+    FrameOpResult beginHostedFrame(void* vkCommandBuffer, CommandBuffer** cb, const void* viewId = nullptr);
     FrameOpResult endHostedFrame();
 
     /// Swap chain frames (present MVX output to a window surface).
@@ -769,8 +780,25 @@ public:
 
     /// Waits until the device is idle.
     void finish();
-    /// Number of frames begun so far (any kind).
+    /// Number of frame slots advanced so far (any kind). Views that join an open host frame do not advance it.
     [[nodiscard]] std::uint64_t frameCount() const noexcept;
+
+    /// Orders GPU work between views that share resources: names the command recording a resource was
+    /// uploaded in. `recording == 0` means "nothing pending".
+    struct RecordingStamp {
+        std::uint64_t recording = 0;   ///< serial of the frame recording (every begin*Frame call, joined or not)
+        std::uint64_t epoch = 0;       ///< frame slot counter when it was recorded
+        void* command = nullptr;       ///< VkCommandBuffer recorded into
+        bool synchronous = false;      ///< offscreen/swap-chain frame: submitted in order when it ends
+    };
+    /// Stamp of the frame being recorded (all zero outside a frame).
+    [[nodiscard]] RecordingStamp recordingStamp() const noexcept;
+    /// True when commands recorded into the current frame may use what `stamp` uploaded: the upload is in the
+    /// same recording, in an earlier recording the host submits first (hosted frames are submitted in
+    /// recording order, as the layout tracking already requires), in an offscreen/swap-chain frame that ended, or
+    /// in a hosted frame that retired. False only when an offscreen or swap-chain frame would run before the
+    /// host submitted the hosted recording that holds the upload.
+    [[nodiscard]] bool isAvailable(const RecordingStamp& stamp) const noexcept;
 
     struct Impl;
     [[nodiscard]] Impl* impl() const noexcept { return d.get(); }

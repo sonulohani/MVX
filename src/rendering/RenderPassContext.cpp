@@ -33,6 +33,17 @@ RenderPassScope RenderPassContext::beginRenderPass(ResourceId color, ResourceId 
     return RenderPassScope(m_cb);
 }
 
+void RenderPassContext::recordOpaqueDepth()
+{
+    if (m_depthRecorded || !m_opaqueDepth)
+        return;
+    m_depthRecorded = true;
+    if (!m_opaqueDepth->requested())
+        return;
+    m_opaqueDepth->record(m_cb);
+    m_range.opaqueDepth = m_opaqueDepth->texture() ? m_opaqueDepth->texture() : m_opaqueDepth->fallback();
+}
+
 void RenderPassContext::drawQueue(RenderCategory category)
 {
     const RenderQueue& queue = m_queues.queue(category);
@@ -43,7 +54,24 @@ void RenderPassContext::drawQueue(RenderCategory category)
         if (slice.empty())
             continue;
         RenderContext rc(m_graphics, m_cb, m_view, m_target.renderPassDescriptor, m_stats, m_peel, m_peelLayer);
+        rc.setTranslucentRange(m_range);
         m_renderers.at(index)->render(rc, slice);
+    }
+}
+
+void RenderPassContext::drawQueueInterleaved(RenderCategory category)
+{
+    const RenderQueue& queue = m_queues.queue(category);
+    const auto& entries = queue.entries();
+    std::size_t i = 0;
+    while (i < entries.size()) {
+        const std::uint32_t renderer = entries[i].renderer;
+        RenderQueue run;
+        for (; i < entries.size() && entries[i].renderer == renderer; ++i)
+            run.add(entries[i]);
+        RenderContext rc(m_graphics, m_cb, m_view, m_target.renderPassDescriptor, m_stats, m_peel, m_peelLayer);
+        rc.setTranslucentRange(m_range);
+        m_renderers.at(renderer)->render(rc, run);
     }
 }
 

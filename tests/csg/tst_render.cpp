@@ -12,6 +12,7 @@
 
 #include <GpuTestSupport.hpp>
 
+#include <mvx/csg/CsgPicking.hpp>
 #include <mvx/csg/CsgRenderer.hpp>
 #include <mvx/engine/EngineBuilder.hpp>
 #include <mvx/rendering/MeshRenderer.hpp>
@@ -21,6 +22,8 @@ using namespace mvx;
 namespace {
 
 constexpr Vec4f kRed{0.9f, 0.1f, 0.1f, 1}, kGreen{0.1f, 0.9f, 0.1f, 1}, kBlue{0.1f, 0.1f, 0.9f, 1};
+
+TransparencyMode gTransparency = TransparencyMode::Sorted;   // the mode setupRig() configures
 
 struct Rig {
     std::shared_ptr<MeshLibrary> lib = std::make_shared<MeshLibrary>();
@@ -37,6 +40,7 @@ bool setupRig(Rig& rig, int samples = 1, int fragments = csg::kDefaultFragmentsP
 {
     EngineConfig cfg;
     cfg.graphics = test::testGraphicsConfig();
+    cfg.rendering.transparency = gTransparency;
     EngineBuilder builder;
     builder.setConfig(cfg).setLogger(test::testLog().logger()).setMeshProvider(rig.lib);
     builder.addSceneExtractor(csgSceneExtractor(rig.lib));
@@ -162,6 +166,25 @@ char dominant(const test::Color& c)
         return 'b';
     return '?';
 }
+
+
+/// Pick at a world (x, y) position of the z-facing view (same mapping as `at`).
+Result<std::optional<PickHit>> pickAt(Rig& rig, double xMm, double yMm = 0.0, std::uint32_t layerMask = 0xFFFFFFFFu)
+{
+    PickOptions o;
+    o.viewport = Size(static_cast<int>(rig.target->size().width()), static_cast<int>(rig.target->size().height()));
+    o.pixel = Point(static_cast<int>(64 + 0.8 * xMm), static_cast<int>(64 - 0.8 * yMm));
+    o.layerMask = layerMask;
+    return rig.engine->pickPoint(rig.engine->extract(rig.scene), rig.camera, o);
+}
+
+/// World position of the centre of the pixel `at` samples.
+double pixelCentreX(double xMm) { return (static_cast<int>(64 + 0.8 * xMm) + 0.5 - 64) / 0.8; }
+double pixelCentreY(double yMm) { return (64 - static_cast<int>(64 - 0.8 * yMm) - 0.5) / 0.8; }
+
+#define VERIFY_HIT(result)                                                                      \
+    QVERIFY2((result).ok(), (result).ok() ? "" : (result).error().message.c_str());            \
+    QVERIFY((result).value().has_value())
 
 #define VERIFY_RIG(rig, ...)                                                                    \
     MVX_CONTEXT_OR_SKIP(probe_);                                                                \
@@ -417,6 +440,253 @@ private slots:
         }
     }
 
+    // ---- picking ----------------------------------------------------------------------------
+    void pickReturnsTheBaseWhereItIsVisible()
+    {
+        Rig rig;
+        VERIFY_RIG(rig);
+        const Entity base = addBase(rig, 1, rig.box40);
+        auto r = pickAt(rig, 15, 15);
+        VERIFY_HIT(r);
+        const PickHit& h = *r.value();
+        QCOMPARE(h.entity, base);
+        QCOMPARE(h.surface, PickSurface::CsgBase);
+        QVERIFY(h.tool.isNull());
+        QVERIFY(h.hasNormal);
+        QVERIFY(std::abs(h.position.z - 20.0) < 1e-2);
+        QVERIFY(std::abs(h.position.x - pixelCentreX(15)) < 1e-2);
+        QVERIFY(std::abs(h.position.y - pixelCentreY(15)) < 1e-2);
+        QVERIFY(std::abs(h.normal.z - 1.0) < 1e-3);
+        auto e = rig.engine->pick(rig.engine->extract(rig.scene), rig.camera, [&] {
+            PickOptions o;
+            o.viewport = Size(128, 128);
+            o.pixel = Point(76, 52);
+            return o;
+        }());
+        QVERIFY(e.ok() && e.value() && *e.value() == base);
+        MVX_VERIFY_NO_VALIDATION_MESSAGES(&rig.engine->graphics());
+    }
+    void pickOnACutFaceReturnsTheBaseTheToolAndTheExactCutPlane()
+    {
+        Rig rig;
+        VERIFY_RIG(rig);
+        const Entity base = addBase(rig, 1, rig.box40);
+        const Entity tool = addTool(rig, CsgRole::Subtract, 1, rig.box10, {0, 0, 20});   // pocket: floor at z = 15
+        auto r = pickAt(rig, 0, 0);
+        VERIFY_HIT(r);
+        const PickHit& h = *r.value();
+        QCOMPARE(h.entity, base);
+        QCOMPARE(h.surface, PickSurface::CsgCutFace);
+        QCOMPARE(h.tool, tool);
+        QVERIFY(std::abs(h.position.z - 15.0) < 1e-2);   // the cut face, not the base surface at z = 20
+        QVERIFY(std::abs(h.normal.z - 1.0) < 1e-3 && std::abs(h.normal.x) < 1e-3 && std::abs(h.normal.y) < 1e-3);
+        // the side wall of the pocket: tool face x = +5 seen edge-on is not hit by an orthographic ray; beside the pocket
+        // the base surface is back
+        r = pickAt(rig, 12, 0);
+        VERIFY_HIT(r);
+        QCOMPARE(r.value()->surface, PickSurface::CsgBase);
+        QVERIFY(std::abs(r.value()->position.z - 20.0) < 1e-2);
+        MVX_VERIFY_NO_VALIDATION_MESSAGES(&rig.engine->graphics());
+    }
+    void pickOnACurvedCutFaceFollowsTheResultSurface()
+    {
+        Rig rig;
+        VERIFY_RIG(rig);
+        addBase(rig, 1, rig.box40);
+        const Entity tool = addTool(rig, CsgRole::Subtract, 1, rig.sphere12, {0, 0, 20});
+        auto r = pickAt(rig, 6, 0);   // inside the sphere's footprint, off-centre
+        VERIFY_HIT(r);
+        const PickHit& h = *r.value();
+        QCOMPARE(h.surface, PickSurface::CsgCutFace);
+        QCOMPARE(h.tool, tool);
+        const double x = h.position.x, y = h.position.y;
+        // on the sphere (centre (0,0,20), radius 12), lower half; the UV sphere is a tessellation: allow its sag
+        const double dist = std::sqrt(x * x + y * y + (h.position.z - 20.0) * (h.position.z - 20.0));
+        QVERIFY2(std::abs(dist - 12.0) < 0.2, qPrintable(QString::number(dist)));
+        QVERIFY(h.position.z < 20.0);
+        QVERIFY(h.normal.z > 0.5);                       // faces the cavity (towards the viewer)
+    }
+    void pickCarvedThroughToTheFarWall()
+    {
+        Rig rig;
+        VERIFY_RIG(rig);
+        const Entity front = addBase(rig, 1, rig.box40, {0, 0, 0});
+        const Entity back = addBase(rig, 2, rig.box40, {0, 0, -50}, kBlue);   // front face at z = -30
+        addTool(rig, CsgRole::Subtract, 1, rig.plate, {0, 0, 0});              // hole through the front base only
+        auto r = pickAt(rig, 0, 0);
+        VERIFY_HIT(r);
+        QCOMPARE(r.value()->entity, back);
+        QCOMPARE(r.value()->surface, PickSurface::CsgBase);
+        QVERIFY(std::abs(r.value()->position.z + 30.0) < 1e-2);
+        r = pickAt(rig, 15, 0);
+        VERIFY_HIT(r);
+        QCOMPARE(r.value()->entity, front);
+        QVERIFY(std::abs(r.value()->position.z - 20.0) < 1e-2);
+    }
+    void pickThroughAHoleToTheBackgroundIsEmpty()
+    {
+        Rig rig;
+        VERIFY_RIG(rig);
+        addBase(rig, 1, rig.box40);
+        addTool(rig, CsgRole::Subtract, 1, rig.plate, {0, 0, 0});
+        auto r = pickAt(rig, 0, 0);
+        QVERIFY(r.ok());
+        QVERIFY(!r.value().has_value());
+        r = pickAt(rig, 55, 55);   // plain background
+        QVERIFY(r.ok());
+        QVERIFY(!r.value().has_value());
+        MVX_VERIFY_NO_VALIDATION_MESSAGES(&rig.engine->graphics());
+    }
+    void pickIgnoresInvisibleToolsAndRespectsLayerMasks()
+    {
+        Rig rig;
+        VERIFY_RIG(rig);
+        const Entity base = addBase(rig, 1, rig.box40);
+        const Entity tool = addTool(rig, CsgRole::Subtract, 1, rig.box10, {0, 0, 20});
+        rig.scene.setVisible(tool, false);
+        auto r = pickAt(rig, 0, 0);
+        VERIFY_HIT(r);
+        QCOMPARE(r.value()->surface, PickSurface::CsgBase);
+        QVERIFY(std::abs(r.value()->position.z - 20.0) < 1e-2);
+        rig.scene.setVisible(tool, true);
+        r = pickAt(rig, 0, 0);
+        VERIFY_HIT(r);
+        QCOMPARE(r.value()->surface, PickSurface::CsgCutFace);
+
+        rig.scene.addComponent<RenderLayerComponent>(base, RenderLayerComponent{2u});
+        r = pickAt(rig, 0, 0, 1u);   // the base is on layer 2 only
+        QVERIFY(r.ok() && !r.value().has_value());
+        r = pickAt(rig, 15, 15, 2u);
+        VERIFY_HIT(r);
+        QCOMPARE(r.value()->entity, base);
+    }
+    void pickPaintedSurfaceNamesThePaintTool()
+    {
+        Rig rig;
+        VERIFY_RIG(rig);
+        const Entity base = addBase(rig, 1, rig.box40);
+        const Entity paint = addTool(rig, CsgRole::Paint, 1, rig.sphere12, {0, 0, 20});
+        auto r = pickAt(rig, 0, 0);
+        VERIFY_HIT(r);
+        QCOMPARE(r.value()->entity, base);
+        QCOMPARE(r.value()->surface, PickSurface::CsgBase);
+        QCOMPARE(r.value()->tool, paint);
+        QVERIFY(std::abs(r.value()->position.z - 20.0) < 1e-2);
+        r = pickAt(rig, 25, 25);   // outside the paint (and the base)
+        QVERIFY(r.ok() && !r.value().has_value());
+        r = pickAt(rig, 18, 0);    // base surface outside the tool
+        VERIFY_HIT(r);
+        QVERIFY(r.value()->tool.isNull());
+    }
+    void nearestOfOrdinaryMeshAndCsgResultWins()
+    {
+        for (const double z : {80.0, -80.0}) {
+            Rig rig;
+            VERIFY_RIG(rig);
+            const Entity base = addBase(rig, 1, rig.box40);
+            const Entity plain = rig.scene.createEntity("plain");
+            rig.scene.addComponent<MeshComponent>(plain, MeshComponent{rig.box20});
+            rig.scene.setLocalTransform(plain, Transform::fromTranslation({0, 0, z}));
+            auto r = pickAt(rig, 0, 0);
+            VERIFY_HIT(r);
+            if (z > 0) {
+                QCOMPARE(r.value()->entity, plain);
+                QCOMPARE(r.value()->surface, PickSurface::Mesh);
+                QVERIFY(!r.value()->hasNormal);
+                QVERIFY(std::abs(r.value()->position.z - (z + 10.0)) < 1e-2);
+            } else {
+                QCOMPARE(r.value()->entity, base);
+                QCOMPARE(r.value()->surface, PickSurface::CsgBase);
+                QVERIFY(std::abs(r.value()->position.z - 20.0) < 1e-2);
+            }
+            r = pickAt(rig, 15, 15);   // the ordinary mesh does not cover this pixel
+            VERIFY_HIT(r);
+            QCOMPARE(r.value()->entity, base);
+            MVX_VERIFY_NO_VALIDATION_MESSAGES(&rig.engine->graphics());
+        }
+    }
+    void pickWorksWithMultisampling()
+    {
+        Rig rig;
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        if (!setupRig(rig, 4))
+            QSKIP("4x MSAA is not available");
+        const Entity base = addBase(rig, 1, rig.box40);
+        const Entity tool = addTool(rig, CsgRole::Subtract, 1, rig.box10, {0, 0, 20});
+        (void)render(rig);   // pick after a multisampled frame
+        auto r = pickAt(rig, 0, 0);
+        VERIFY_HIT(r);
+        QCOMPARE(r.value()->entity, base);
+        QCOMPARE(r.value()->tool, tool);
+        QVERIFY(std::abs(r.value()->position.z - 15.0) < 1e-2);
+        MVX_VERIFY_NO_VALIDATION_MESSAGES(&rig.engine->graphics());
+    }
+    void pickTranslucentStacksReportTheNearestResultSurface()
+    {
+        Rig rig;
+        VERIFY_RIG(rig);
+        const Entity base = addBase(rig, 1, rig.box40, {}, kRed, 0.5f, CsgSurfaceMode::All);
+        auto r = pickAt(rig, 10, 10);
+        VERIFY_HIT(r);
+        QCOMPARE(r.value()->entity, base);
+        QVERIFY(std::abs(r.value()->position.z - 20.0) < 1e-2);
+    }
+    void surfaceCoordinatesConvertToMeshSpace()
+    {
+        Rig rig;
+        VERIFY_RIG(rig);
+        const Entity base = addBase(rig, 1, rig.box40, {30, -10, 0});
+        const Entity tool = addTool(rig, CsgRole::Subtract, 1, rig.box10, {30, -10, 20});
+        auto snapshot = rig.engine->extract(rig.scene);
+        auto r = pickAt(rig, 40, -5);   // base surface, +10 and +5 from the base centre
+        VERIFY_HIT(r);
+        auto c = csgSurfaceCoordinates(*r.value(), *snapshot, rig.lib.get());
+        QVERIFY(c.has_value());
+        QVERIFY(std::abs(c->localPosition.x - (r.value()->position.x - 30.0)) < 1e-9);
+        QVERIFY(std::abs(c->localPosition.z - 20.0) < 1e-2);
+        QVERIFY(c->hasMesh);
+        QVERIFY(c->triangleDistance < 1e-2);
+        QVERIFY(std::abs(c->triangleNormal.z - 1.0) < 1e-6);
+        QVERIFY(std::abs(c->barycentric.x + c->barycentric.y + c->barycentric.z - 1.0) < 1e-9);
+        // the vertex is a corner of the face z = 20 (x, y = +-20)
+        QVERIFY(std::abs(std::abs(c->nearestVertexPosition.x) - 20.0) < 1e-6);
+        QVERIFY(std::abs(c->nearestVertexPosition.z - 20.0) < 1e-6);
+
+        r = pickAt(rig, 30, -10);   // on the pocket floor: 5 mm below the base surface
+        VERIFY_HIT(r);
+        QCOMPARE(r.value()->tool, tool);
+        c = csgSurfaceCoordinates(*r.value(), *snapshot, rig.lib.get());
+        QVERIFY(c && c->hasMesh);
+        QVERIFY(std::abs(c->localPosition.z - 15.0) < 1e-2);
+        QVERIFY(std::abs(c->triangleDistance - 5.0) < 0.05);
+        // without mesh data only the local position is available
+        c = csgSurfaceCoordinates(*r.value(), *snapshot, nullptr);
+        QVERIFY(c && !c->hasMesh);
+        PickHit unknown = *r.value();
+        unknown.entity = Entity{12345, 1};
+        QVERIFY(!csgSurfaceCoordinates(unknown, *snapshot, rig.lib.get()).has_value());
+        (void)base;
+    }
+    void surfaceCoordinatesOfOrdinaryMeshes()
+    {
+        Rig rig;
+        VERIFY_RIG(rig);
+        const Entity plain = rig.scene.createEntity("plain");
+        rig.scene.addComponent<MeshComponent>(plain, MeshComponent{rig.box20});
+        rig.scene.setLocalTransform(plain, Transform::fromTranslation({10, 0, 0}));
+        auto snapshot = rig.engine->extract(rig.scene);
+        auto r = pickAt(rig, 12, 3);
+        VERIFY_HIT(r);
+        QCOMPARE(r.value()->entity, plain);
+        auto c = pickSurfaceCoordinates(*r.value(), *snapshot, rig.lib.get());
+        QVERIFY(c && c->hasMesh);
+        QVERIFY(std::abs(c->localPosition.x - (r.value()->position.x - 10.0)) < 1e-9);
+        QVERIFY(std::abs(c->localPosition.z - 10.0) < 1e-2);
+        QVERIFY(c->triangleDistance < 1e-2);
+        QVERIFY(std::abs(c->triangleNormal.z - 1.0) < 1e-6);
+    }
+
     // ---- storage limits ---------------------------------------------------------------------
     void fragmentOverflowIsReported()
     {
@@ -568,6 +838,130 @@ private slots:
         addTool(rig, CsgRole::Subtract, 1, rig.lib->add(open).value(), {0, 0, 0});
         COMPARE_COLOR(at(render(rig), 0), 'r');   // the leaky tool is ignored
         QCOMPARE(rig.engine->extract(rig.scene)->diagnostics.size(), std::size_t{1});
+    }
+
+    // ---- unified transparency: CSG results interleave with ordinary translucent meshes ----------------------------------
+    void translucentCsgInterleavesWithTranslucentMeshes_data()
+    {
+        QTest::addColumn<int>("mode");
+        QTest::newRow("sorted") << static_cast<int>(TransparencyMode::Sorted);
+        QTest::newRow("weighted blended") << static_cast<int>(TransparencyMode::WeightedBlended);
+        QTest::newRow("depth peeling") << static_cast<int>(TransparencyMode::DepthPeeling);
+    }
+    void translucentCsgInterleavesWithTranslucentMeshes()
+    {
+        QFETCH(int, mode);
+        const auto transparency = static_cast<TransparencyMode>(mode);
+        const bool approximate = transparency == TransparencyMode::WeightedBlended;
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+
+        const Vec4f kDim{0.5f, 0.1f, 0.1f, 1};
+        // the lit colour of the red CSG face (headlight: the same for every face towards the camera)
+        gTransparency = TransparencyMode::Sorted;
+        test::Color lit;
+        {
+            Rig rig;
+            QVERIFY(setupRig(rig));
+            addBase(rig, 1, rig.box40, {0, 0, 0}, kDim, 1.0f);   // dim enough that lighting does not clamp
+            lit = at(render(rig), 0);
+        }
+        const auto rgb = [](const test::Color& c) { return std::array<double, 3>{c.redF(), c.greenF(), c.blueF()}; };
+        const std::array<double, 3> csgColour = rgb(lit), bg{20 / 255.0, 23 / 255.0, 28 / 255.0}, green{0.1, 0.9, 0.1};
+        // front-to-back over: layers are {alpha, colour}
+        const auto over = [&](std::initializer_list<std::pair<double, std::array<double, 3>>> layers) {
+            std::array<double, 3> out{0, 0, 0};
+            double t = 1.0;
+            for (const auto& [a, c] : layers) {
+                for (int i = 0; i < 3; ++i)
+                    out[static_cast<std::size_t>(i)] += t * a * c[static_cast<std::size_t>(i)];
+                t *= 1.0 - a;
+            }
+            for (int i = 0; i < 3; ++i)
+                out[static_cast<std::size_t>(i)] += t * bg[static_cast<std::size_t>(i)];
+            return out;
+        };
+        const auto apart = [&](const test::Color& c, const std::array<double, 3>& e) {
+            return std::max({std::abs(c.red() - std::lround(e[0] * 255)), std::abs(c.green() - std::lround(e[1] * 255)),
+                             std::abs(c.blue() - std::lround(e[2] * 255))});
+        };
+        const auto text = [&](const test::Color& c, const std::array<double, 3>& e) {
+            return QString("got (%1,%2,%3) expected (%4,%5,%6)").arg(c.red()).arg(c.green()).arg(c.blue())
+                .arg(std::lround(e[0] * 255)).arg(std::lround(e[1] * 255)).arg(std::lround(e[2] * 255));
+        };
+        const std::pair<double, std::array<double, 3>> csg{0.5, csgColour}, plate{0.5, green};
+
+        struct Case {
+            const char* name;
+            double plateZ;
+            CsgSurfaceMode surfaces;
+            std::vector<std::array<double, 3>> acceptable;   // any of these is a correct answer for the mode
+        };
+        const std::vector<Case> cases = {
+            {"plate in front of the CSG base", 60.0, CsgSurfaceMode::Front, {over({plate, csg})}},
+            {"plate behind the CSG base", -60.0, CsgSurfaceMode::Front, {over({csg, plate})}},
+            // the plate lies between the front and the back surface of the base: exact in depth peeling; whole-object
+            // sorting (Sorted) draws the CSG result entirely over or entirely under it
+            {"plate between the two CSG surfaces", 0.0, CsgSurfaceMode::FrontAndBack,
+             transparency == TransparencyMode::DepthPeeling
+                 ? std::vector<std::array<double, 3>>{over({csg, plate, csg})}
+                 : std::vector<std::array<double, 3>>{over({csg, csg, plate}), over({plate, csg, csg})}},
+        };
+        for (const Case& c : cases) {
+            gTransparency = transparency;
+            Rig rig;
+            QVERIFY(setupRig(rig));
+            addBase(rig, 1, rig.box40, {0, 0, 0}, kDim, 0.5f, c.surfaces);
+            const Entity e = rig.scene.createEntity("plate");
+            rig.scene.addComponent<MeshComponent>(e, MeshComponent{rig.lib->add(primitives::makeBox({90, 90, 2})).value()});
+            MaterialComponent m;
+            m.shading = ShadingModel::Unlit;
+            m.baseColor = kGreen;
+            m.opacity = 0.5f;
+            rig.scene.addComponent<MaterialComponent>(e, m);
+            // the plate's front face is at z + 1; for z = 0 that is between the base's faces at +20 and -20
+            rig.scene.setLocalTransform(e, Transform::fromTranslation({0, 0, c.plateZ}));
+            const Image img = render(rig);
+            const test::Color centre = at(img, 0);
+            bool ok = false;
+            for (const auto& expected : c.acceptable)
+                ok = ok || apart(centre, expected) <= (approximate ? 70 : 5);
+            QVERIFY2(ok, qPrintable(QString("%1: %2").arg(c.name, text(centre, c.acceptable.front()))));
+            // beside the base only the plate is there
+            QVERIFY2(apart(at(img, 35), over({plate})) <= (approximate ? 10 : 3), qPrintable(text(at(img, 35), over({plate}))));
+            QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+            QCOMPARE((qulonglong)rig.csgRenderer->overflow().droppedFragments, (qulonglong)0);
+        }
+        gTransparency = TransparencyMode::Sorted;
+    }
+
+    void opaqueMeshesStillOccludeTranslucentCsgInEveryMode_data()
+    {
+        QTest::addColumn<int>("mode");
+        QTest::newRow("sorted") << static_cast<int>(TransparencyMode::Sorted);
+        QTest::newRow("weighted blended") << static_cast<int>(TransparencyMode::WeightedBlended);
+        QTest::newRow("depth peeling") << static_cast<int>(TransparencyMode::DepthPeeling);
+    }
+    void opaqueMeshesStillOccludeTranslucentCsgInEveryMode()
+    {
+        QFETCH(int, mode);
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        gTransparency = static_cast<TransparencyMode>(mode);
+        Rig rig;
+        QVERIFY(setupRig(rig));
+        addBase(rig, 1, rig.box40, {0, 0, 0}, kRed, 0.5f);
+        const Entity e = rig.scene.createEntity("wall");
+        rig.scene.addComponent<MeshComponent>(e, MeshComponent{rig.box20});
+        MaterialComponent m;
+        m.baseColor = {0.1f, 0.1f, 0.9f, 1};
+        rig.scene.addComponent<MaterialComponent>(e, m);
+        rig.scene.setLocalTransform(e, Transform::fromTranslation({0, 0, 10}));   // front face at z = 20, level with the base's
+        const Image img = render(rig);
+        COMPARE_COLOR(at(img, 0), 'b');          // the opaque mesh in front hides the whole translucent base
+        QVERIFY(dominant(at(img, 15)) != 'x');   // the base around it is still drawn
+        QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+        gTransparency = TransparencyMode::Sorted;
     }
 };
 

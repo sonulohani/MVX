@@ -10,11 +10,14 @@
 #include <bit>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <string_view>
 #include <unordered_map>
 
 #include <mvx/graphics/ShaderLoader.hpp>
 #include "ShaderRegistration.hpp"
+#include "SlabSupport.hpp"
+#include "VolumeTextureCache.hpp"
 
 namespace mvx {
 
@@ -24,6 +27,7 @@ struct VolumeUbo {
     float viewProj[16];
     float texToWorld[16];
     float gradToWorld[16];
+    float ndcToTex[16];
     float eyeTex[4];
     float lightDir[4];
     float encoding[4];
@@ -31,28 +35,27 @@ struct VolumeUbo {
     float extentMm[4];
     float invDims[4];
     float plane[4];
+    float viewport[4];
 };
 
+/// What this view holds of the device-wide texture cache (see VolumeTextureCache).
 struct GpuVolume {
-    RhiPtr<rhi::Texture> texture;
-    std::shared_ptr<const ImageVolume> effective; ///< what is on the GPU (the source, or a downsampled copy)
-    int factor = 1;
-    std::uint64_t revision = 0;
+    std::shared_ptr<SharedGpuVolume> shared;
     std::uint64_t lastUsed = 0;
-    std::int64_t bytes = 0;
 };
 
 struct DrawSlot {
     RhiPtr<rhi::Texture> lut;
     std::size_t lutHash = 0;
-    RhiPtr<rhi::ShaderResourceBindings> srb;
+    /// Bindings per depth interval (the volume, LUT and uniforms are the same in all of them).
+    std::map<SlabBindingKey, RhiPtr<rhi::ShaderResourceBindings>> srbs;
     const rhi::Texture* boundVolume = nullptr;
     const rhi::Texture* boundLut = nullptr;
     const rhi::Buffer* boundUbo = nullptr;
 };
 
 struct PipelineKey {
-    bool depthTest;
+    bool oit;
     int samples;
     rhi::RenderPassDescriptor* rp;
     friend bool operator==(const PipelineKey&, const PipelineKey&) = default;
@@ -60,7 +63,7 @@ struct PipelineKey {
 struct PipelineKeyHash {
     std::size_t operator()(const PipelineKey& k) const noexcept
     {
-        return std::hash<const void*>{}(k.rp) * 31 + static_cast<std::size_t>(k.samples) * 7 + (k.depthTest ? 1 : 0);
+        return std::hash<const void*>{}(k.rp) * 31 + static_cast<std::size_t>(k.samples) * 7 + (k.oit ? 1 : 0);
     }
 };
 
@@ -76,27 +79,18 @@ void copy(float* dst, const Mat4& m)
         dst[i] = static_cast<float>(m.m[static_cast<std::size_t>(i)]);
 }
 
-rhi::Texture::Format textureFormat(VoxelType t)
-{
-    switch (t) {
-    case VoxelType::UInt8: return rhi::Texture::R8;
-    case VoxelType::Int16:
-    case VoxelType::UInt16: return rhi::Texture::R16;
-    case VoxelType::Float32: return rhi::Texture::R32F;
-    }
-    return rhi::Texture::R8;
-}
-
 } // namespace
 
 struct VolumeRenderer::Impl {
     std::shared_ptr<IVolumeProvider> provider;
-    rhi::Shader vs, fs;
+    rhi::Shader vs, fs, fsOit;
     RhiPtr<rhi::Buffer> ubo;
-    RhiPtr<rhi::Sampler> sampler;
+    SlabFlags flags;
+    RhiPtr<rhi::Sampler> sampler, depthSampler;
     std::uint32_t stride = 0;
     std::uint32_t capacity = 0;
-    std::unordered_map<VolumeHandle, GpuVolume> volumes;
+    std::unordered_map<VolumeHandle, GpuVolume> volumes;   // pins on entries of the shared cache
+    std::shared_ptr<VolumeTextureCache> cache;
     std::vector<DrawSlot> drawSlots;
     std::vector<Draw> draws;
     std::unordered_map<PipelineKey, RhiPtr<rhi::GraphicsPipeline>, PipelineKeyHash> pipelines;
@@ -114,108 +108,33 @@ struct VolumeRenderer::Impl {
         return true; // drawSlots notice the new buffer and rebuild their bindings
     }
 
-    /// Smallest downsample factor whose result fits the configured and device limits.
-    int factorFor(const GraphicsContext& gfx, const VolumeGeometry& g, std::size_t bpv) const
+    /// The resident texture of `handle` at `revision`, from this view's pins or the device-wide cache (which
+    /// uploads it through `up` when no view has yet). nullptr when it cannot be used in this frame.
+    SharedGpuVolume* residentVolume(GraphicsContext& gfx, FramePrepareContext& ctx, VolumeHandle handle,
+                                    const std::shared_ptr<const ImageVolume>& source, std::uint64_t revision,
+                                    std::uint64_t frame)
     {
-        int limit = gfx.capabilities().maxTextureSize > 0 ? gfx.capabilities().maxTextureSize : 2048;
-        if (maxDimension > 0)
-            limit = std::min(limit, maxDimension);
-        int f = 1;
-        auto fits = [&](int factor) {
-            std::int64_t voxels = 1;
-            for (int a = 0; a < 3; ++a) {
-                const int n = (g.dims[static_cast<std::size_t>(a)] + factor - 1) / factor;
-                if (n > limit)
-                    return false;
-                voxels *= n;
-            }
-            return maxBytes <= 0 || voxels * static_cast<std::int64_t>(bpv) <= maxBytes;
-        };
-        while (!fits(f) && f < 64)
-            ++f;
-        return f;
-    }
-
-    GpuVolume* residentVolume(GraphicsContext& gfx, VolumeHandle handle, const std::shared_ptr<const ImageVolume>& source,
-                              std::uint64_t revision, std::uint64_t frame, rhi::ResourceUpdateBatch* up)
-    {
-        auto it = volumes.find(handle);
-        if (it != volumes.end() && it->second.revision == revision) {
-            it->second.lastUsed = frame;
-            return &it->second;
-        }
-        rhi::Device* rhi = gfx.rhi();
-        const rhi::Texture::Format fmt = textureFormat(source->type());
-        if (!rhi->isTextureFormatSupported(fmt)) {
-            gfx.log().error("VolumeRenderer: the device cannot sample this voxel format");
-            return nullptr;
-        }
-
-        // Pick a downsample factor from the limits, and retry with a coarser one if the device still refuses.
-        int factor = factorFor(gfx, source->geometry(), bytesPerVoxel(source->type()));
-        std::shared_ptr<const ImageVolume> vol;
-        RhiPtr<rhi::Texture> tex;
-        for (;; ++factor) {
-            if (factor == 1) {
-                vol = source;
-            } else {
-                auto ds = source->downsampled(factor);
-                if (!ds) {
-                    gfx.log().error("VolumeRenderer: downsampling failed: " + ds.error().message);
-                    return nullptr;
-                }
-                vol = ds.value();
-            }
-            const auto& g = vol->geometry();
-            tex = adopt(rhi->newTexture(fmt, g.dims[0], g.dims[1], g.dims[2], 1, rhi::Texture::ThreeDimensional));
-            if (tex->create())
-                break;
-            if (factor >= 64) {
-                gfx.log().error("VolumeRenderer: 3D texture creation failed");
+        GpuVolume& pin = volumes[handle];
+        if (!pin.shared || pin.shared->revision != revision) {
+            if (!cache) {
+                volumes.erase(handle);
                 return nullptr;
             }
-        }
-        if (factor > 1) {
-            const auto& sg = source->geometry();
-            gfx.log().warning("VolumeRenderer: volume " + std::to_string(sg.dims[0]) + "x" + std::to_string(sg.dims[1]) +
-                              "x" + std::to_string(sg.dims[2]) + " exceeds the texture limits; rendering a " +
-                              std::to_string(factor) + "x downsampled copy");
-        }
-
-        // One upload entry per depth slice; Int16 is biased to unsigned so R16 normalises it.
-        const auto& g = vol->geometry();
-        const std::size_t sliceVoxels = static_cast<std::size_t>(g.dims[0]) * static_cast<std::size_t>(g.dims[1]);
-        const std::size_t bpv = bytesPerVoxel(vol->type());
-        const auto bytes = vol->bytes();
-        rhi::TextureUploadDescription desc;
-        std::vector<rhi::TextureUploadEntry> entries;
-        entries.reserve(static_cast<std::size_t>(g.dims[2]));
-        for (int z = 0; z < g.dims[2]; ++z) {
-            const std::byte* src = bytes.data() + static_cast<std::size_t>(z) * sliceVoxels * bpv;
-            std::vector<std::uint8_t> slice(reinterpret_cast<const std::uint8_t*>(src),
-                                            reinterpret_cast<const std::uint8_t*>(src) + sliceVoxels * bpv);
-            if (vol->type() == VoxelType::Int16) {
-                auto* p = reinterpret_cast<std::uint16_t*>(slice.data());
-                for (std::size_t i = 0; i < sliceVoxels; ++i)
-                    p[i] = static_cast<std::uint16_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(p[i])) + 32768);
+            auto got = cache->acquire(gfx, provider, handle, source, revision, maxDimension, maxBytes, ctx.updates());
+            if (!got.volume) {
+                volumes.erase(handle);
+                return nullptr;
             }
-            entries.emplace_back(z, 0, rhi::TextureSubresourceUploadDescription(std::move(slice)));
+            if (got.uploaded)
+                ++uploads;
+            pin.shared = std::move(got.volume);
         }
-        desc.setEntries(entries.cbegin(), entries.cend());
-        up->uploadTexture(tex.get(), desc);
-
-        GpuVolume& gv = volumes[handle];
-        if (gv.bytes)
-            gfx.trackAllocation(-gv.bytes);
-        gv.texture = std::move(tex);
-        gv.effective = vol;
-        gv.factor = factor;
-        gv.revision = revision;
-        gv.lastUsed = frame;
-        gv.bytes = vol->byteSize();
-        gfx.trackAllocation(gv.bytes);
-        ++uploads;
-        return &gv;
+        pin.lastUsed = frame;
+        if (!gfx.rhi()->isAvailable(pin.shared->uploadStamp)) { // another view's upload is not ordered before this frame
+            ctx.requestRedraw();
+            return nullptr;
+        }
+        return pin.shared.get();
     }
 
     DrawSlot& slotFor(GraphicsContext& gfx, std::size_t index, rhi::Texture* volume)
@@ -229,15 +148,8 @@ struct VolumeRenderer::Impl {
             s.lut->create();
             s.lutHash = 0;
         }
-        if (!s.srb)
-            s.srb = adopt(rhi->newShaderResourceBindings());
         if (s.boundVolume != volume || s.boundLut != s.lut.get() || s.boundUbo != ubo.get()) {
-            const auto frag = rhi::ShaderResourceBinding::FragmentStage;
-            s.srb->setBindings({rhi::ShaderResourceBinding::uniformBufferWithDynamicOffset(
-                                    0, rhi::ShaderResourceBinding::VertexStage | frag, ubo.get(), sizeof(VolumeUbo)),
-                                rhi::ShaderResourceBinding::sampledTexture(1, frag, volume, sampler.get()),
-                                rhi::ShaderResourceBinding::sampledTexture(2, frag, s.lut.get(), sampler.get())});
-            s.srb->create();
+            s.srbs.clear();
             s.boundVolume = volume;
             s.boundLut = s.lut.get();
             s.boundUbo = ubo.get();
@@ -245,24 +157,59 @@ struct VolumeRenderer::Impl {
         return s;
     }
 
+    /// Bindings of a draw slot for the depth interval `range`; created on first use.
+    rhi::ShaderResourceBindings* srbFor(rhi::Device* rhi, DrawSlot& s, const TranslucentRange& range)
+    {
+        const SlabBindingKey key = slabKey(range, flags);
+        if (auto it = s.srbs.find(key); it != s.srbs.end())
+            return it->second.get();
+        const auto vert = rhi::ShaderResourceBinding::VertexStage;
+        const auto frag = rhi::ShaderResourceBinding::FragmentStage;
+        auto srb = adopt(rhi->newShaderResourceBindings());
+        srb->setBindings(
+            {rhi::ShaderResourceBinding::uniformBufferWithDynamicOffset(0, vert | frag, ubo.get(), sizeof(VolumeUbo)),
+             rhi::ShaderResourceBinding::sampledTexture(1, frag, const_cast<rhi::Texture*>(s.boundVolume), sampler.get()),
+             rhi::ShaderResourceBinding::sampledTexture(2, frag, const_cast<rhi::Texture*>(s.boundLut), sampler.get()),
+             rhi::ShaderResourceBinding::sampledTexture(8, frag, const_cast<rhi::Texture*>(key.opaque), depthSampler.get()),
+             rhi::ShaderResourceBinding::sampledTexture(9, frag, const_cast<rhi::Texture*>(key.nearDepth), depthSampler.get()),
+             rhi::ShaderResourceBinding::sampledTexture(10, frag, const_cast<rhi::Texture*>(key.farDepth), depthSampler.get()),
+             rhi::ShaderResourceBinding::uniformBuffer(11, frag, const_cast<rhi::Buffer*>(key.flags))});
+        if (!srb->create())
+            return nullptr;
+        if (s.srbs.size() > 64)
+            s.srbs.clear();   // entries of recreated depth textures are never hit again
+        return s.srbs.emplace(key, std::move(srb)).first->second.get();
+    }
+
     rhi::GraphicsPipeline* pipelineFor(GraphicsContext& gfx, const PipelineKey& key, rhi::ShaderResourceBindings* srb)
     {
         if (auto it = pipelines.find(key); it != pipelines.end())
             return it->second.get();
         auto p = adopt(gfx.rhi()->newGraphicsPipeline());
-        p->setShaderStages({{rhi::ShaderStage::Vertex, vs}, {rhi::ShaderStage::Fragment, fs}});
+        p->setShaderStages({{rhi::ShaderStage::Vertex, vs}, {rhi::ShaderStage::Fragment, key.oit ? fsOit : fs}});
         p->setVertexInputLayout({});
         p->setSampleCount(key.samples);
         p->setTopology(rhi::GraphicsPipeline::Triangles);
-        p->setCullMode(rhi::GraphicsPipeline::None); // the shader keeps only the entry face
-        p->setDepthTest(key.depthTest);
+        p->setCullMode(rhi::GraphicsPipeline::None); // the shader keeps only the fragment of the exit face
+        p->setDepthTest(false);                       // occlusion is done in the shader (opaque depth copy)
         p->setDepthWrite(false);
-        p->setDepthOp(rhi::GraphicsPipeline::LessOrEqual);
-        rhi::GraphicsPipeline::TargetBlend blend; // premultiplied alpha
-        blend.enable = true;
-        blend.srcColor = blend.srcAlpha = rhi::GraphicsPipeline::One;
-        blend.dstColor = blend.dstAlpha = rhi::GraphicsPipeline::OneMinusSrcAlpha;
-        p->setTargetBlends({blend});
+        if (key.oit) {
+            // weighted blended OIT: accumulation is additive; coverage: c' = a + c * (1 - a)
+            rhi::GraphicsPipeline::TargetBlend accum, coverage;
+            accum.enable = true;
+            accum.srcColor = accum.srcAlpha = rhi::GraphicsPipeline::One;
+            accum.dstColor = accum.dstAlpha = rhi::GraphicsPipeline::One;
+            coverage.enable = true;
+            coverage.srcColor = coverage.srcAlpha = rhi::GraphicsPipeline::One;
+            coverage.dstColor = coverage.dstAlpha = rhi::GraphicsPipeline::OneMinusSrcAlpha;
+            p->setTargetBlends({accum, coverage});
+        } else {
+            rhi::GraphicsPipeline::TargetBlend blend; // premultiplied alpha
+            blend.enable = true;
+            blend.srcColor = blend.srcAlpha = rhi::GraphicsPipeline::One;
+            blend.dstColor = blend.dstAlpha = rhi::GraphicsPipeline::OneMinusSrcAlpha;
+            p->setTargetBlends({blend});
+        }
         p->setShaderResourceBindings(srb);
         p->setRenderPassDescriptor(key.rp);
         if (!p->create()) {
@@ -288,7 +235,7 @@ void VolumeRenderer::setMaxTextureBytes(std::int64_t bytes) { d->maxBytes = std:
 int VolumeRenderer::downsampleFactor(VolumeHandle handle) const
 {
     const auto it = d->volumes.find(handle);
-    return it == d->volumes.end() ? 0 : it->second.factor;
+    return it == d->volumes.end() ? 0 : it->second.shared->factor;
 }
 
 void VolumeRenderer::initialize(GraphicsContext& gfx)
@@ -296,31 +243,39 @@ void VolumeRenderer::initialize(GraphicsContext& gfx)
     registerVolumeShaders();
     auto vs = loadShader("volume.vert");
     auto fs = loadShader("volume.frag");
-    if (!vs || !fs) {
+    auto fsOit = loadShader("volume_oit.frag");
+    if (!vs || !fs || !fsOit) {
         gfx.log().error("VolumeRenderer: built-in shaders are missing from the build");
         return;
     }
     d->vs = vs.value();
     d->fs = fs.value();
+    d->fsOit = fsOit.value();
     rhi::Device* rhi = gfx.rhi();
     const int align = rhi->ubufAlignment();
     d->stride = static_cast<std::uint32_t>((sizeof(VolumeUbo) + align - 1) / align * align);
     d->sampler = adopt(rhi->newSampler(rhi::Sampler::Linear, rhi::Sampler::Linear, rhi::Sampler::None,
                                        rhi::Sampler::ClampToEdge, rhi::Sampler::ClampToEdge, rhi::Sampler::ClampToEdge));
-    if (!d->sampler->create())
+    d->depthSampler = adopt(rhi->newSampler(rhi::Sampler::Nearest, rhi::Sampler::Nearest, rhi::Sampler::None,
+                                            rhi::Sampler::ClampToEdge, rhi::Sampler::ClampToEdge));
+    if (!d->sampler->create() || !d->depthSampler->create() || !d->flags.create(rhi))
         return;
+    d->cache = gfx.sharedResources()->acquire<VolumeTextureCache>(
+        nullptr, [] { return std::make_shared<VolumeTextureCache>(); });
     d->ready = d->growUbo(rhi, 8);
 }
 
 void VolumeRenderer::releaseResources(GraphicsContext& gfx)
 {
-    for (auto& [h, v] : d->volumes)
-        gfx.trackAllocation(-v.bytes);
-    d->volumes.clear();
+    (void)gfx;
+    d->volumes.clear();   // drops this view's pins; the texture is freed with the last view that holds it
+    d->cache.reset();
     d->pipelines.clear();
     d->drawSlots.clear();
     d->draws.clear();
     d->sampler.reset();
+    d->depthSampler.reset();
+    d->flags.reset();
     d->ubo.reset();
     d->ready = false;
 }
@@ -338,7 +293,6 @@ void VolumeRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
     // evict volumes that have not been drawn for a long time (removed or hidden)
     for (auto it = d->volumes.begin(); it != d->volumes.end();) {
         if (frame > it->second.lastUsed + 600) {
-            gfx.trackAllocation(-it->second.bytes);
             it = d->volumes.erase(it);
         } else {
             ++it;
@@ -358,11 +312,15 @@ void VolumeRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
     }
 
     rhi::ResourceUpdateBatch* up = ctx.updates();
+    d->flags.update(up);
+    rhi::Texture* opaqueDepth = ctx.opaqueDepthTexture();
+    TranslucentRange baseRange;
+    baseRange.opaqueDepth = opaqueDepth;
     for (const VolumeItem* item : eligible) {
         const auto vol = d->provider->volume(item->volume);
         if (!vol)
             continue;
-        GpuVolume* gv = d->residentVolume(gfx, item->volume, vol, d->provider->revision(item->volume), frame, up);
+        SharedGpuVolume* gv = d->residentVolume(gfx, ctx, item->volume, vol, d->provider->revision(item->volume), frame);
         if (!gv)
             continue;
 
@@ -390,9 +348,6 @@ void VolumeRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
         }
 
         const Vec3 eyeTex = transformPoint(*worldToTex, view.cameraPosition);
-        const double margin = 1e-4;
-        const bool inside = eyeTex.x > margin && eyeTex.x < 1 - margin && eyeTex.y > margin && eyeTex.y < 1 - margin &&
-                            eyeTex.z > margin && eyeTex.z < 1 - margin;
 
         const auto enc = gpuVol.textureEncoding();
         const double A = enc.scale * gpuVol.rescaleSlope();
@@ -416,7 +371,10 @@ void VolumeRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
         u.eyeTex[0] = static_cast<float>(eyeTex.x);
         u.eyeTex[1] = static_cast<float>(eyeTex.y);
         u.eyeTex[2] = static_cast<float>(eyeTex.z);
-        u.eyeTex[3] = inside ? 1.0f : 0.0f;
+        if (!ndcToTexMatrix(view, *worldToTex, u.ndcToTex))
+            continue; // degenerate camera
+        u.viewport[0] = static_cast<float>(view.width);
+        u.viewport[1] = static_cast<float>(view.height);
         u.lightDir[0] = view.lighting.directionToLight.x;
         u.lightDir[1] = view.lighting.directionToLight.y;
         u.lightDir[2] = view.lighting.directionToLight.z;
@@ -448,8 +406,10 @@ void VolumeRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
         const std::uint32_t offset = static_cast<std::uint32_t>(drawIndex) * d->stride;
         up->updateDynamicBuffer(d->ubo.get(), offset, sizeof(VolumeUbo), &u);
 
-        const PipelineKey key{!inside, ctx.sampleCount(), ctx.renderPassDescriptor()};
-        rhi::GraphicsPipeline* pipeline = d->pipelineFor(gfx, key, slot.srb.get());
+        const bool oit = ctx.transparencyMode() == TransparencyMode::WeightedBlended;
+        const PipelineKey key{oit, oit ? 1 : ctx.sampleCount(), ctx.translucentRenderPassDescriptor()};
+        rhi::ShaderResourceBindings* layoutSrb = d->srbFor(gfx.rhi(), slot, baseRange);
+        rhi::GraphicsPipeline* pipeline = layoutSrb ? d->pipelineFor(gfx, key, layoutSrb) : nullptr;
         if (!pipeline)
             continue;
         d->draws.push_back({pipeline, drawIndex, offset});
@@ -457,9 +417,8 @@ void VolumeRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
         const Vec3 centreWorld = transformPoint(texToWorld, {0.5, 0.5, 0.5});
         const std::uint32_t layer =
             item->layerMask ? static_cast<std::uint32_t>(std::countr_zero(item->layerMask)) : 0u;
-        ctx.submit(categories::Transparent,
-                   sortkey::transparent(layer, item->priority, view.normalizedDepth(centreWorld)),
-                   static_cast<std::uint32_t>(drawIndex));
+        ctx.submitTranslucent(sortkey::transparent(layer, item->priority, view.normalizedDepth(centreWorld)),
+                              static_cast<std::uint32_t>(drawIndex));
     }
 }
 
@@ -467,14 +426,20 @@ void VolumeRenderer::render(RenderContext& ctx, const RenderQueue& queue)
 {
     rhi::CommandBuffer* cb = ctx.commandBuffer();
     rhi::GraphicsPipeline* bound = nullptr;
+    const TranslucentRange& range = ctx.translucentRange();
+    if (!range.opaqueDepth)
+        return;
     for (const RenderQueueEntry& e : queue.entries()) {
         const Draw& draw = d->draws[e.payload];
+        rhi::ShaderResourceBindings* srb = d->srbFor(ctx.graphics().rhi(), d->drawSlots[draw.slot], range);
+        if (!srb)
+            continue;
         if (draw.pipeline != bound) {
             cb->setGraphicsPipeline(draw.pipeline);
             bound = draw.pipeline;
         }
         const rhi::CommandBuffer::DynamicOffset dyn{0, draw.dynamicOffset};
-        cb->setShaderResources(d->drawSlots[draw.slot].srb.get(), 1, &dyn);
+        cb->setShaderResources(srb, 1, &dyn);
         cb->draw(36);
         ctx.countDraw();
     }

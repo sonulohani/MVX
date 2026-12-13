@@ -16,11 +16,14 @@
 #include <atomic>
 #include <cstring>
 
+#include <mvx/imaging/Phantom.hpp>
+#include <mvx/engine/EngineBuilder.hpp>
 #include <mvx/qtquick/MeshView.hpp>
 #include <mvx/qtquick/OrbitCameraController.hpp>
 #include <mvx/qtquick/Registration.hpp>
 #include <mvx/qtquick/SceneWindow.hpp>
 #include <mvx/qtquick/Session.hpp>
+#include <mvx/volume/VolumeRenderer.hpp>
 
 using namespace mvx;
 using namespace mvx::qtquick;
@@ -41,6 +44,8 @@ bool countingFilter(VkDebugReportFlagsEXT, VkDebugReportObjectTypeEXT, uint64_t,
         return false;
     if (message && std::strstr(message, "presentable VkImage"))
         return false;
+    if (qEnvironmentVariableIsSet("MVX_PRINT_VALIDATION"))
+        qWarning("validation: %s", message ? message : "");
     ++g_validationMessages;
     return false;
 }
@@ -226,6 +231,176 @@ private slots:
                        img.pixelColor(int(300 * dpr), int(100 * dpr)).red() > 100;
             }(),
             10000);
+        QCOMPARE(g_validationMessages.load(), 0);
+    }
+
+    void twoViewsShareMeshAndVolumeGpuMemory()
+    {
+        if (!m_vulkanOk)
+            QSKIP("no Vulkan instance");
+        g_validationMessages = 0;
+        QQuickWindow window;
+        window.setVulkanInstance(&m_instance);
+        window.setColor(Qt::black);
+        window.resize(400, 200);
+        Session session;
+        session.orbit()->frame({0, 0, 0}, 40);
+        auto volumes = std::make_shared<VolumeLibrary>();
+        session.setEngineSetup([volumes](EngineBuilder& b) {
+            b.addExtractor<VolumeComponent, VolumeItem>(volumeExtractor());
+            b.addRenderer(std::make_unique<VolumeRenderer>(volumes));
+        });
+        MeshView ball;
+        ball.setSession(&session);
+        ball.setShape(MeshView::Shape::Sphere);
+        ball.setSize({8, 8, 8});
+        ball.setColor(QColor(255, 255, 0));
+
+        // Phase 1: one view. Its device-wide byte count is mesh + its own render target.
+        auto* first = new SceneWindow(window.contentItem());
+        first->setPosition({0, 0});
+        first->setSize({200, 200});
+        first->setSession(&session);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QVERIFY2(waitForFrames(first, 1), "the first view did not render");
+        QTRY_VERIFY_WITH_TIMEOUT(first->gpuMeshBytes() > 0 && first->gpuDeviceViews() == 1, 10000);
+        const qulonglong meshBytes = first->gpuMeshBytes();
+        const qulonglong bytesOneView = first->gpuMemoryBytes();
+        QCOMPARE(first->gpuMeshUploads(), qulonglong(1));
+        QVERIFY(bytesOneView > meshBytes);   // plus the colour/depth target
+
+        // Phase 2: a second view over the same session shares the mesh (one upload, one copy).
+        auto* second = new SceneWindow(window.contentItem());
+        second->setPosition({200, 0});
+        second->setSize({200, 200});
+        second->setSession(&session);
+        QVERIFY2(waitForFrames(second, 1), "the second view did not render");
+        QTRY_VERIFY_WITH_TIMEOUT(
+            [&] {
+                first->update();
+                second->update();
+                return first->gpuDeviceViews() == 2 && second->gpuDeviceViews() == 2;
+            }(),
+            10000);
+        QCOMPARE(second->gpuMeshBytes(), meshBytes);
+        QCOMPARE(first->gpuMeshUploads(), qulonglong(1));
+        QCOMPARE(second->gpuMeshUploads(), qulonglong(1));   // not uploaded again for the second view
+        // mesh once + one target per view: a duplicated mesh would add meshBytes on top.
+        QCOMPARE(second->gpuMemoryBytes(), 2 * bytesOneView - meshBytes);
+        QCOMPARE(first->gpuMemoryBytes(), second->gpuMemoryBytes());
+
+        // Phase 3: a volume appears in the scene: one texture for both views.
+        auto phantom = makeSpherePhantom({32, 32, 32}, {0.5, 0.5, 0.5}, 6.0, 800, -1000);
+        QVERIFY(phantom.ok());
+        const qulonglong volumeBytes = qulonglong(phantom.value()->byteSize());
+        const VolumeHandle handle = volumes->add(phantom.value()).value();
+        Scene& scene = session.scene();
+        const Entity ve = scene.createEntity("Volume");
+        VolumeComponent vc;
+        vc.volume = handle;
+        vc.mode = VolumeRenderMode::Mip;
+        vc.transferFunction = TransferFunction::opaqueGrayscale();
+        scene.addComponent<VolumeComponent>(ve, vc);
+        scene.setLocalTransform(ve, Transform::fromTranslation({0, 0, 0}));
+        session.notifyChanged();
+        QTRY_VERIFY_WITH_TIMEOUT(
+            [&] {
+                first->update();
+                second->update();
+                return second->gpuMemoryBytes() >= 2 * bytesOneView - meshBytes + volumeBytes;
+            }(),
+            10000);
+        QTest::qWait(300);
+        first->update();
+        second->update();
+        QTest::qWait(300);
+        QCOMPARE(first->gpuMemoryBytes(), 2 * bytesOneView - meshBytes + volumeBytes);   // exactly one volume copy
+        QCOMPARE(second->gpuMemoryBytes(), first->gpuMemoryBytes());
+        QCOMPARE(first->gpuMeshBytes(), meshBytes);
+
+        // Both views draw the mesh and the volume (the volume is the bright sphere over the yellow ball).
+        dump(window.grabWindow(), "qtquick_shared.png");
+        QTRY_VERIFY_WITH_TIMEOUT(
+            [&] {
+                const QImage img = window.grabWindow();
+                const qreal dpr = img.devicePixelRatio() > 0 ? img.width() / 400.0 : 1.0;
+                for (int v = 0; v < 2; ++v) {
+                    int bright = 0;
+                    for (int y = int(60 * dpr); y < int(140 * dpr); ++y)
+                        for (int x = int((v * 200 + 60) * dpr); x < int((v * 200 + 140) * dpr); ++x)
+                            bright += img.pixelColor(x, y).blue() > 200 ? 1 : 0;
+                    if (bright < 30)
+                        return false;
+                }
+                return true;
+            }(),
+            10000);
+
+        QVERIFY(first->error().isEmpty() && second->error().isEmpty());
+        QCOMPARE(g_validationMessages.load(), 0);
+    }
+
+    void deletingASharedViewLeavesTheOtherRendering()
+    {
+        if (!m_vulkanOk)
+            QSKIP("no Vulkan instance");
+        g_validationMessages = 0;
+        QQuickWindow window;
+        window.setVulkanInstance(&m_instance);
+        window.setColor(Qt::black);
+        window.resize(400, 200);
+        Session session;
+        session.orbit()->frame({0, 0, 0}, 40);
+        MeshView ball;
+        ball.setSession(&session);
+        ball.setShape(MeshView::Shape::Sphere);
+        ball.setSize({20, 20, 20});
+        ball.setColor(QColor(255, 255, 0));
+        QList<SceneWindow*> views;
+        for (int i = 0; i < 2; ++i) {
+            auto* v = new SceneWindow(window.contentItem());
+            v->setPosition({i * 200.0, 0});
+            v->setSize({200, 200});
+            v->setSession(&session);
+            views << v;
+        }
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QVERIFY(waitForFrames(views[0], 1) && waitForFrames(views[1], 1));
+        QTRY_VERIFY_WITH_TIMEOUT(
+            [&] {
+                views[0]->update();
+                views[1]->update();
+                return views[0]->gpuDeviceViews() == 2 && views[1]->gpuDeviceViews() == 2;
+            }(),
+            10000);
+        const qulonglong withTwo = views[0]->gpuMemoryBytes();
+        const qulonglong meshBytes = views[0]->gpuMeshBytes();
+
+        SceneWindow* survivor = views[0];
+        delete views[1];   // the shared device, meshes and accounting stay with the first view
+        QTRY_VERIFY_WITH_TIMEOUT(
+            [&] {
+                survivor->update();
+                return survivor->gpuDeviceViews() == 1;
+            }(),
+            10000);
+        QVERIFY(survivor->gpuMemoryBytes() < withTwo);          // the deleted view's target is gone ...
+        QVERIFY(survivor->gpuMemoryBytes() > meshBytes);        // ... the mesh and its own target are not
+        QCOMPARE(survivor->gpuMeshBytes(), meshBytes);
+        QCOMPARE(survivor->gpuMeshUploads(), qulonglong(1));
+        const int framesBefore = survivor->framesRendered();
+        survivor->update();
+        QTRY_VERIFY_WITH_TIMEOUT(survivor->framesRendered() > framesBefore, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            [&] {
+                const QImage img = window.grabWindow();
+                const qreal dpr = img.devicePixelRatio() > 0 ? img.width() / 400.0 : 1.0;
+                return img.pixelColor(int(100 * dpr), int(100 * dpr)).red() > 100;
+            }(),
+            10000);
+        QVERIFY(survivor->error().isEmpty());
         QCOMPARE(g_validationMessages.load(), 0);
     }
 

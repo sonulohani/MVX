@@ -76,14 +76,15 @@ ray-marches in the fragment shader:
 domain. Presets: soft tissue, lung, bone, brain. `TransferFunction` is piecewise
 linear (`grayscale`, `opaqueGrayscale`, `heat`, or your own points).
 
-Volumes join the **transparent queue**, so they sort with translucent meshes and
-are depth-tested against the opaque pass. Layers (`RenderLayerComponent`),
+Volumes are ranged translucent contributors of the unified transparency system
+([unified_transparency.md](unified_transparency.md)): the ray stops at opaque scene depth, and translucent
+meshes interleave per the selected `TransparencyMode`. Layers (`RenderLayerComponent`),
 priority and opacity (`RenderPropertiesComponent`) apply. MSAA targets work.
 
 ### Limitations
 
-* Opaque geometry inside the volume does not occlude samples behind it: only the box
-  faces are depth-tested. With the camera inside the box the depth test is off.
+* Under `Sorted` a volume is one object, so a translucent mesh inside it is drawn wholly over or under it; use
+  `DepthPeeling` for exact interleaving.
 * One 3D texture per volume, no bricking; the device's 3D texture limit
   applies. Sizes above the limit fail with an error log and draw nothing. For volumes that
   do not fit, use the streaming renderer: [volume_streaming.md](volume_streaming.md).

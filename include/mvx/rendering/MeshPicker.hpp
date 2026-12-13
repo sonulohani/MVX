@@ -18,15 +18,10 @@
 #include <mvx/graphics/GraphicsContext.hpp>
 #include <mvx/rendering/Export.hpp>
 #include <mvx/rendering/GpuMeshCache.hpp>
+#include <mvx/rendering/PickTypes.hpp>
 #include <mvx/rendering/RenderView.hpp>
 
 namespace mvx {
-
-/// What a pick found: the entity and the exact world-space point on its surface.
-struct PickHit {
-    Entity entity;
-    Vec3 position; ///< world space, taken from the rasterized fragment at the pixel centre
-};
 
 /// GPU picking: renders every MeshItem of a snapshot into a 1x1 RGBA32F target
 /// through a projection cropped to the queried pixel. The fragment shader writes

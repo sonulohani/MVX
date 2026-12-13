@@ -22,3 +22,5 @@ Views share GPU meshes; unchanged data is never re-uploaded.
 
 ## Known limitations
 Budgets are estimates only for now.
+
+Update (2026-12-13): GPU state is no longer per engine. Meshes and volume textures live in device-wide, reference-counted caches shared by every view of a device; see ADR-0014.

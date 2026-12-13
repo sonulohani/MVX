@@ -44,7 +44,15 @@ composition cost shows up in profiles.
   (`OffscreenTarget::wrap`, which adds an MVX-owned depth texture and the
   clear/load render targets). `RenderConfig::sampleCount` > 1 renders into multisampled textures owned by the item and resolves into the item texture.
 * Several `SceneWindow`s can show one `Session`. Each window builds its own
-  `Engine` (they share the scene and `MeshLibrary`, not GPU caches).
+  `Engine`, but all engines adopt the scene graph's single `VkDevice` through
+  one shared `rhi::Device` (`GraphicsContext::adopt` reuses it per `VkDevice`), so they also share
+  the GPU copy of every mesh (one `GpuMeshCache` per session `MeshLibrary`) and of every volume
+  (`VolumeRenderer` textures, when the engine setup adds a renderer over one `VolumeLibrary`).
+  Per-view state (render targets, uniform buffers, picking) stays per window. Memory is counted once:
+  `SceneWindow.gpuMemoryBytes`, `gpuMeshBytes`, `gpuMeshUploads` and `gpuDeviceViews` report the
+  device-wide tracked bytes, the shared mesh bytes, mesh uploads so far and the number of views on the
+  device. Views recording into the same command buffer in one frame count as one host frame for the
+  frame-slot ring (ADR-0014). Bricked streaming atlases stay per view (they depend on the camera).
 
 ## Building and using it
 
@@ -83,6 +91,8 @@ view. Do not mutate the scene from other threads.
   `SceneWindow.clicked` reports clicks to pick from.
 * `MeshView` supports primitives only; load other meshes through
   `Session::meshLibrary()` and `Session::scene()` directly.
+* Windows of *different* `QQuickWindow`s that use the same `VkDevice` share it only when their render
+  threads coincide; otherwise each gets its own device wrapper and its own GPU copies.
 * `framesRendered` and `error` arrive via a queued call, so they trail the
   render thread slightly.
 * Verified on Windows / Qt 6.12 / NVIDIA only.

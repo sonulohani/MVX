@@ -11,6 +11,8 @@
 
 #include <QtTest>
 
+#include <tuple>
+
 #include <GpuTestSupport.hpp>
 
 #include <Consumer.hpp>
@@ -87,6 +89,89 @@ Result<FrameStats> renderToImage(Rig& rig, Image& out, const Entity* camera = nu
     opts.readback = [&](Image img) { out = std::move(img); };
     return rig.engine->render(rig.scene, camera ? *camera : rig.camera,
                               RenderTargetInfo::fromOffscreen(*rig.target), opts);
+}
+
+/// A third-party renderer that joins the unified transparency system: it only submits through
+/// FramePrepareContext::submitTranslucent() and records the depth interval it is asked to draw.
+class RangeProbe final : public IRenderer {
+public:
+    static constexpr RendererId kId = RendererId::fromName("test.range-probe");
+    struct Call {
+        bool opaqueDepth, nearBound, farBound, last;
+        friend bool operator==(const Call&, const Call&) = default;
+    };
+    [[nodiscard]] RendererTraits traits() const override { return {kId, "RangeProbe", 50}; }
+    void prepare(const RenderScene&, FramePrepareContext& ctx) override
+    {
+        mode = ctx.transparencyMode();
+        depthAvailable = ctx.opaqueDepthTexture() != nullptr && ctx.opaqueDepthAvailable();
+        peelRenderPass = ctx.peelTargets() != nullptr;
+        oitRenderPass = ctx.translucentRenderPassDescriptor() == ctx.oitRenderPassDescriptor() && ctx.oitRenderPassDescriptor();
+        ctx.submitTranslucent(sortkey::transparent(0, 0, 0.5), 0);
+    }
+    void render(RenderContext& ctx, const RenderQueue& queue) override
+    {
+        for (std::size_t i = 0; i < queue.size(); ++i) {
+            const TranslucentRange& r = ctx.translucentRange();
+            calls.push_back({r.opaqueDepth != nullptr, r.nearDepth != nullptr, r.farDepth != nullptr, r.last});
+        }
+    }
+    TransparencyMode mode = TransparencyMode::Sorted;
+    bool depthAvailable = false, peelRenderPass = false, oitRenderPass = false;
+    std::vector<Call> calls;
+};
+
+struct SharedPair {
+    std::unique_ptr<Engine> a, b;
+    std::unique_ptr<OffscreenTarget> ta, tb;
+    Scene sa, sb;
+    Entity ca, cb;
+    MeshHandle cube;
+};
+
+/// Two engines on one device (b shares a's resources and mesh library), each with its own scene and target.
+bool setupSharedPair(SharedPair& p, Vec4f colorA = {1, 0, 0, 1}, Vec4f colorB = {0, 0, 1, 1})
+{
+    EngineBuilder ba;
+    ba.addRenderer<MeshRenderer>();
+    auto ea = buildEngine(ba);
+    if (!ea)
+        return false;
+    p.a = std::move(ea).value();
+    EngineBuilder bb;
+    bb.shareResourcesWith(*p.a).addRenderer<MeshRenderer>();
+    auto eb = buildEngine(bb);
+    if (!eb)
+        return false;
+    p.b = std::move(eb).value();
+    auto ta = OffscreenTarget::create(p.a->graphics(), Size(128, 128));
+    auto tb = OffscreenTarget::create(p.b->graphics(), Size(128, 128));
+    if (!ta || !tb)
+        return false;
+    p.ta = std::move(ta).value();
+    p.tb = std::move(tb).value();
+    auto h = p.a->meshLibrary()->add(primitives::makeBox({4, 4, 4}));
+    if (!h || p.b->meshLibrary() != p.a->meshLibrary())
+        return false;
+    p.cube = h.value();
+    for (auto [scene, cam, color] : {std::tuple{&p.sa, &p.ca, colorA}, std::tuple{&p.sb, &p.cb, colorB}}) {
+        *cam = scene->createEntity("Camera");
+        scene->addComponent<CameraComponent>(*cam, CameraComponent{});
+        scene->setLocalTransform(*cam, Transform::fromTranslation({0, 0, 10}));
+        const Entity e = scene->createEntity("cube");
+        scene->addComponent<MeshComponent>(e, MeshComponent{p.cube});
+        MaterialComponent m;
+        m.baseColor = color;
+        scene->addComponent<MaterialComponent>(e, m);
+    }
+    return true;
+}
+
+Result<FrameStats> renderPair(Engine& e, Scene& scene, Entity cam, OffscreenTarget& t, Image& out)
+{
+    RenderOptions o;
+    o.readback = [&](Image img) { out = std::move(img); };
+    return e.render(scene, cam, RenderTargetInfo::fromOffscreen(t), o);
 }
 
 bool isBackground(const test::Color& c)
@@ -437,6 +522,150 @@ private slots:
         QCOMPARE(b.size(), Size(64, 64));
         QVERIFY(coveredPixels(a) / double(a.width * a.height) >
                 coveredPixels(b) / double(b.width * b.height)); // farther camera => smaller cube
+    }
+
+    // ------------------------------------------------------------ shared GPU resources (ADR-0014)
+
+    void enginesSharingResourcesHoldOneCopyOfAMesh()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        SharedPair p;
+        QVERIFY(setupSharedPair(p));
+        QVERIFY(p.a->graphics().rhi() == p.b->graphics().rhi());
+        QVERIFY(p.a->sharedResources() == p.b->sharedResources());
+        QVERIFY(&p.a->gpuMeshes() == &p.b->gpuMeshes());
+        QCOMPARE(p.a->sharedResources()->viewCount(), 2);
+
+        // A single engine's accounting is the reference.
+        Rig solo;
+        EngineBuilder bs;
+        bs.addRenderer<MeshRenderer>();
+        QVERIFY(setupRig(solo, bs));
+        addCube(solo, "c", Entity{});
+        const auto soloBase = solo.engine->graphics().trackedGpuBytes();
+        Image si;
+        QVERIFY(renderToImage(solo, si).ok());
+        const auto soloMeshBytes = solo.engine->graphics().trackedGpuBytes() - soloBase;
+        QVERIFY(soloMeshBytes > 0);
+
+        const auto base = p.a->graphics().trackedGpuBytes();   // both targets are counted already
+        Image ia, ib;
+        auto sa = renderPair(*p.a, p.sa, p.ca, *p.ta, ia);
+        QVERIFY(sa.ok());
+        QCOMPARE(sa.value().meshUploads, 1u);
+        auto sb = renderPair(*p.b, p.sb, p.cb, *p.tb, ib);
+        QVERIFY(sb.ok());
+        QCOMPARE(sb.value().meshUploads, 0u);   // already resident: the second view does not upload
+        QCOMPARE(p.a->graphics().trackedGpuBytes() - base, soloMeshBytes);   // one copy, counted once
+        QCOMPARE(p.b->graphics().trackedGpuBytes(), p.a->graphics().trackedGpuBytes());
+        QCOMPARE(p.a->gpuMeshes().residentCount(), std::size_t{1});
+        QCOMPARE(p.a->gpuMeshes().uploadCount(), std::uint64_t{1});
+        QVERIFY(test::pixelColor(ia, 64, 64).red() > 200 && test::pixelColor(ia, 64, 64).blue() < 60);
+        QVERIFY(test::pixelColor(ib, 64, 64).blue() > 200 && test::pixelColor(ib, 64, 64).red() < 60);
+        // Frames keep alternating without further uploads.
+        for (int i = 0; i < 3; ++i) {
+            QCOMPARE(renderPair(*p.a, p.sa, p.ca, *p.ta, ia).value().meshUploads, 0u);
+            QCOMPARE(renderPair(*p.b, p.sb, p.cb, *p.tb, ib).value().meshUploads, 0u);
+        }
+        QCOMPARE((qulonglong)p.a->graphics().validationMessageCount(), (qulonglong)0);
+    }
+
+    void destroyingSharingEnginesInEitherOrderLeavesTheRestWorkingAndFreesEverything()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        for (const bool ownerFirst : {true, false}) {
+            SharedPair p;
+            QVERIFY(setupSharedPair(p));
+            std::shared_ptr<SharedGpuResources> hub = p.a->sharedResources();
+            Image ia, ib;
+            QVERIFY(renderPair(*p.a, p.sa, p.ca, *p.ta, ia).ok());
+            QVERIFY(renderPair(*p.b, p.sb, p.cb, *p.tb, ib).ok());
+            QVERIFY(hub->trackedBytes() > 0);
+
+            // Drop one engine (with its target and scene); the survivor keeps rendering, the mesh stays resident.
+            std::unique_ptr<Engine>& gone = ownerFirst ? p.a : p.b;
+            std::unique_ptr<Engine>& stays = ownerFirst ? p.b : p.a;
+            std::unique_ptr<OffscreenTarget>& goneTarget = ownerFirst ? p.ta : p.tb;
+            goneTarget.reset();
+            gone.reset();
+            QCOMPARE(hub->viewCount(), 1);
+            QCOMPARE(stays->gpuMeshes().residentCount(), std::size_t{1});
+            Image& img = ownerFirst ? ib : ia;
+            for (int i = 0; i < 4; ++i) {
+                auto stats = ownerFirst ? renderPair(*stays, p.sb, p.cb, *p.tb, img) : renderPair(*stays, p.sa, p.ca, *p.ta, img);
+                QVERIFY2(stats.ok(), stats.ok() ? "" : stats.error().message.c_str());
+                QCOMPARE(stats.value().meshUploads, 0u);
+            }
+            QVERIFY(test::pixelColor(img, 64, 64).alpha() == 255 && coveredPixels(img) > 500);
+            // A new mesh through the survivor is uploaded and drawn.
+            const MeshHandle second = stays->meshLibrary()->add(primitives::makeBox({2, 2, 2})).value();
+            Scene& scene = ownerFirst ? p.sb : p.sa;
+            const Entity e = scene.createEntity("small");
+            scene.addComponent<MeshComponent>(e, MeshComponent{second});
+            auto up = ownerFirst ? renderPair(*stays, p.sb, p.cb, *p.tb, img) : renderPair(*stays, p.sa, p.ca, *p.ta, img);
+            QVERIFY(up.ok());
+            QCOMPARE(up.value().meshUploads, 1u);
+            QCOMPARE(stays->gpuMeshes().residentCount(), std::size_t{2});
+            QCOMPARE((qulonglong)hub->validationMessageCount(), (qulonglong)0);
+
+            // Dropping the last engine frees every GPU byte MVX tracked (the hub we hold keeps the device alive
+            // just long enough to read the counter).
+            (ownerFirst ? p.tb : p.ta).reset();
+            stays.reset();
+            QCOMPARE(hub->viewCount(), 0);
+            QCOMPARE(hub->trackedBytes(), std::uint64_t{0});
+            QCOMPARE(hub->liveCacheCount(), std::size_t{0});
+            QCOMPARE((qulonglong)hub->validationMessageCount(), (qulonglong)0);
+            std::weak_ptr<SharedGpuResources> weak = hub;
+            hub.reset();
+            QVERIFY(weak.expired());   // the owned Vulkan device is gone with the last user
+        }
+    }
+
+    void aMeshRevisionBumpIsReuploadedOnceAndSeenByAllViews()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        SharedPair p;
+        QVERIFY(setupSharedPair(p));
+        Image ia, ib;
+        QVERIFY(renderPair(*p.a, p.sa, p.ca, *p.ta, ia).ok());
+        QVERIFY(renderPair(*p.b, p.sb, p.cb, *p.tb, ib).ok());
+        const int smallA = coveredPixels(ia), smallB = coveredPixels(ib);
+        QCOMPARE(smallA, smallB);
+        const auto uploads = p.a->gpuMeshes().uploadCount();
+        const auto bytes = p.a->graphics().trackedGpuBytes();
+
+        // The application replaces the mesh content (same handle, next revision): a bigger box.
+        QVERIFY(p.a->meshLibrary()->update(p.cube, std::make_shared<TriangleMesh>(primitives::makeBox({6, 6, 6}))).ok());
+        auto sb = renderPair(*p.b, p.sb, p.cb, *p.tb, ib);   // b happens to draw first this time
+        QVERIFY(sb.ok());
+        QCOMPARE(sb.value().meshUploads, 1u);
+        auto sa = renderPair(*p.a, p.sa, p.ca, *p.ta, ia);
+        QVERIFY(sa.ok());
+        QCOMPARE(sa.value().meshUploads, 0u);   // a picks up the copy b uploaded
+        QCOMPARE(p.a->gpuMeshes().uploadCount(), uploads + 1);
+        QCOMPARE(p.a->gpuMeshes().residentCount(), std::size_t{1});
+        QVERIFY(coveredPixels(ia) > smallA * 2);   // both views show the new geometry
+        QCOMPARE(coveredPixels(ia), coveredPixels(ib));
+        QCOMPARE(p.a->graphics().trackedGpuBytes(), bytes);   // same vertex count; the stale copy was released, nothing leaked
+        QCOMPARE((qulonglong)p.a->graphics().validationMessageCount(), (qulonglong)0);
+    }
+
+    void enginesWithDifferentProvidersDoNotShareMeshes()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        SharedPair p;
+        QVERIFY(setupSharedPair(p));
+        EngineBuilder bc;
+        bc.shareResourcesWith(*p.a).setMeshProvider(std::make_shared<MeshLibrary>()).addRenderer<MeshRenderer>();
+        auto c = buildEngine(bc);
+        QVERIFY(c.ok());
+        QVERIFY(&c.value()->gpuMeshes() != &p.a->gpuMeshes());   // handles of another provider mean something else
+        QVERIFY(c.value()->graphics().rhi() == p.a->graphics().rhi());
     }
 
     void adoptedContextIsNotDestroyedByTheEngine()
@@ -894,6 +1123,80 @@ private slots:
         QVERIFY2(stats.ok(), stats.ok() ? "" : stats.error().message.c_str());
         QCOMPARE(stats.value().drawCalls, 1u);                 // drawn once by the sorted transparent pass
         QVERIFY(coveredPixels(img) > 500);
+        QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+    }
+
+    // ---- unified transparency: the renderer-facing API -------------------------------------------------------------------
+    void aRendererJoinsEveryTransparencyModeThroughSubmitTranslucent()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        struct Reset { ~Reset() { gTransparency = TransparencyMode::Sorted; gPeelLayers = 4; } } reset;
+        struct Expect {
+            TransparencyMode mode;
+            std::vector<RangeProbe::Call> calls;
+            bool withGlass;
+        };
+        using C = RangeProbe::Call;
+        const std::vector<Expect> expectations = {
+            // Sorted: one draw in the sorted queue, no bounds
+            {TransparencyMode::Sorted, {C{true, false, false, true}}, false},
+            // WeightedBlended: one draw into the accumulation targets
+            {TransparencyMode::WeightedBlended, {C{true, false, false, true}}, false},
+            // DepthPeeling without translucent meshes: one slab over the whole ray
+            {TransparencyMode::DepthPeeling, {C{true, false, false, true}}, false},
+            // DepthPeeling with translucent meshes (2 layers): slabs back to front, the nearest one is the last
+            {TransparencyMode::DepthPeeling,
+             {C{true, true, false, false}, C{true, true, true, false}, C{true, false, true, true}},
+             true},
+        };
+        for (const Expect& expect : expectations) {
+            gTransparency = expect.mode;
+            gPeelLayers = 2;
+            Rig rig;
+            EngineBuilder builder;
+            builder.addRenderer<MeshRenderer>();
+            auto probeRenderer = std::make_unique<RangeProbe>();
+            RangeProbe* renderer = probeRenderer.get();
+            builder.addRenderer(std::move(probeRenderer));
+            QVERIFY(setupRig(rig, builder));
+            if (expect.withGlass) {
+                const Entity e = addCube(rig, "Glass", {}, {1, 0, 0, 1});
+                rig.scene.patchComponent<MaterialComponent>(e, [](MaterialComponent& m) { m.opacity = 0.5f; });
+            }
+            Image img;
+            auto stats = renderToImage(rig, img);
+            QVERIFY2(stats.ok(), stats.ok() ? "" : stats.error().message.c_str());
+            QCOMPARE(renderer->mode, expect.mode);
+            QVERIFY(renderer->depthAvailable);
+            QCOMPARE(renderer->oitRenderPass, expect.mode == TransparencyMode::WeightedBlended);
+            QCOMPARE(renderer->peelRenderPass, expect.mode == TransparencyMode::DepthPeeling);
+            QVERIFY2(renderer->calls == expect.calls,
+                     qPrintable(QString("mode %1: %2 draws").arg(int(expect.mode)).arg(renderer->calls.size())));
+            QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+        }
+    }
+
+    void unsupportedTransparencyModesReportSortedToRenderers()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        const bool has4 = test::supportsSamples(probe->rhi(), 4);
+        probe.reset();
+        if (!has4)
+            QSKIP("4x MSAA is not supported by this device");
+        struct Reset { ~Reset() { gTransparency = TransparencyMode::Sorted; } } reset;
+        gTransparency = TransparencyMode::DepthPeeling;
+        Rig rig;
+        EngineBuilder builder;
+        auto probeRenderer = std::make_unique<RangeProbe>();
+        RangeProbe* renderer = probeRenderer.get();
+        builder.addRenderer(std::move(probeRenderer));
+        QVERIFY(setupRig(rig, builder, Size(128, 128), 4));
+        Image img;
+        QVERIFY(renderToImage(rig, img).ok());
+        QCOMPARE(renderer->mode, TransparencyMode::Sorted);              // multisampled target: the engine falls back
+        QVERIFY(renderer->depthAvailable);                               // the multisampled depth is resolved for sampling
+        QCOMPARE(renderer->calls.size(), std::size_t(1));
         QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
     }
 };

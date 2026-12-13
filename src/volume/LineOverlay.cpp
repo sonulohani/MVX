@@ -223,7 +223,7 @@ void LineOverlayRenderer::prepare(const RenderScene& scene, FramePrepareContext&
         first += count;
 
         const std::uint32_t layer = item->layerMask ? static_cast<std::uint32_t>(std::countr_zero(item->layerMask)) : 0u;
-        ctx.submit(categories::Transparent, sortkey::transparent(layer, item->priority, 0.0),
+        ctx.submit(categories::Annotation, sortkey::transparent(layer, item->priority, 0.0),
                    static_cast<std::uint32_t>(drawIndex));
     }
     up->updateDynamicBuffer(d->vbo.get(), 0, static_cast<std::uint32_t>(data.size() * sizeof(float)), data.data());

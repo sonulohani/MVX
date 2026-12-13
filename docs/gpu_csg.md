@@ -104,18 +104,68 @@ fit even one is not drawn (error logged). At most **12 result surfaces** per pix
 whichever arrives last, so affected pixels can be wrong. `CsgOverflowStats`: `droppedFragments`,
 `overflowPixels`, `truncatedPixels`.
 
+## Picking
+
+`Engine::pick`, `pickPoint` and `pickHosted` see CSG results: the answer is what is **visible** at the pixel after
+subtraction and the depth test against ordinary meshes (nearest wins; on a tie the ordinary mesh wins, as in
+rendering). The same layer mask applies; invisible tools are inactive and hidden or zero-opacity bases are not
+pickable. Operand meshes are never reported as ordinary meshes.
+
+`PickHit` (all new fields are additive; `PickHit{entity, position}` still compiles):
+
+| Field | CSG meaning |
+|---|---|
+| `entity` | always the **base** entity, also for cut faces and painted surfaces |
+| `surface` | `CsgBase` (untouched base surface), `CsgCutFace` (face created by a subtract tool), `CsgPaintInterior` (a paint tool's translucent interior, `paintInside`), `Mesh` for ordinary meshes |
+| `tool` | the subtract tool of a cut face, the paint tool of a painted base surface or paint interior, otherwise null |
+| `position` | world point on the **result** surface (a cut face reports a point on the cut face, not on the base surface behind it) |
+| `normal`, `hasNormal` | world-space unit normal of the result solid, pointing out of it (cut faces face into the cavity, i.e. the tool's flipped normal); only set for CSG hits |
+
+With translucent bases, or several bases, the hit is the **nearest result surface** (the first layer of the stack),
+whatever its opacity, like ordinary translucent meshes.
+
+How it works: `IRenderer::pick()` is an optional hook; the engine calls it for every registered renderer after
+recording the mesh picker and keeps the hit nearest to the camera (view depth). `CsgRenderer::pick` (`CsgPicker`)
+rasterizes all operands of the visible bases, both faces and without a depth test, through the view projection
+cropped to the pixel into a one-pixel fragment list (`csg_pick_collect`). A second 1x1 pass (`csg_pick_resolve`)
+runs the surface logic of the resolve pass for that pixel (a copy of `csg_resolve.frag`: keep the two in sync) and
+writes the nearest result surface (kind, base, tool, normal, view depth) to a storage buffer that is read back. The
+world point is rebuilt on the CPU from the view depth in double precision (exact to float rounding of the depth, no
+ray casting). Picks do not touch the frame's fragment storage and use pick-private buffers, so they work at any
+time, also between frames and while the main storage is reallocated. The picker honours `fragmentsPerPixel` and
+`maxLayers` of the scene settings (with the same overflow behaviour, but silently: pick results of an overflowing
+pixel may be wrong exactly where the rendered pixel is).
+
+Surface coordinates (CPU, no GPU work), in `<mvx/csg/CsgPicking.hpp>` / `<mvx/rendering/PickCoordinates.hpp>`:
+
+```cpp
+auto snapshot = engine.extract(scene);
+auto hit = engine.pickPoint(snapshot, camera, options).value();
+if (hit)
+    if (auto c = csgSurfaceCoordinates(*hit, *snapshot, engine.meshLibrary())) {
+        c->localPosition;      // hit point in the base mesh's local space
+        c->triangle;           // nearest triangle of the base mesh, with c->barycentric and c->nearestVertex
+        c->triangleDistance;   // 0 on the base surface, > 0 on a cut face (which is not part of the base mesh)
+    }
+```
+
+`csgSurfaceCoordinates` handles CSG bases and falls back to `pickSurfaceCoordinates` (ordinary meshes of the
+snapshot). Without mesh data (`meshes == nullptr`) only `localPosition` is filled. The triangle search is brute force,
+O(triangles), meant for single picks.
+
 ## Limitations
 
-* **No CSG picking.** `Engine::pick` / `MeshPicker` do not see CSG operands (they are not ordinary meshes and the
-  result exists only per pixel).
-* **No scene-wide OIT.** CSG translucency is resolved by its own per-pixel sort and drawn after ordinary translucent
-  meshes; it does not take part in weighted blended OIT or depth peeling, and an ordinary translucent mesh
-  between two CSG surfaces is not interleaved with them. Order between CSG and other translucent geometry is
-  therefore CSG-last.
+* **Translucent CSG takes part in the unified transparency system** ([unified_transparency.md](unified_transparency.md)).
+  Sorted: the result is one object ordered by mean depth against other translucent objects; WeightedBlended:
+  weighted at the nearest surface; DepthPeeling: exact interleaving with ordinary translucent meshes (surfaces are
+  filtered per depth slab). Resolve counters and overflow stats are updated on the last draw only. Stacks ending
+  in an opaque surface stay in the opaque stage.
 * **The resolved stack is one fragment for the ordinary depth test:** an ordinary mesh that lies between layers
   of a translucent stack is tested against the stack's nearest surface only (collection itself is per-fragment,
   so geometry hidden by ordinary opaque meshes does not contribute).
-* View clip planes are not applied to CSG operands (they would break the parity); layer masks are.
+* View clip planes are not applied to CSG operands (they would break the parity), nor to CSG picks; layer masks are.
+* CSG picks report the nearest result surface only; surfaces hidden behind it in a translucent stack cannot be
+  picked, and the pick uses a 1-sample target, so on silhouettes it can differ from a multisampled image by a pixel.
 * Silhouettes are not anti-aliased even with MSAA (one record per pixel and surface; depth/colour are per pixel).
 * Needs a device with fragment stores and atomics and buffer readback (Vulkan: `fragmentStoresAndAtomics`); if
   pipeline creation fails an error is logged and operands are not drawn.
@@ -128,7 +178,7 @@ whichever arrives last, so affected pixels can be wrong. `CsgOverflowStats`: `dr
 |---|---|
 | `csg_capacity_policy_tests` (CPU) | clamping, 256 MiB cap, result-surface cap |
 | `gpu_csg_model_tests` (CPU) | operand validation, transforms and parent chains, forward references, tool/base/operand limits, hidden operands, diagnostics, extraction |
-| `gpu_csg_render_tests` (Vulkan) | subtraction, paint, precedence, opacity, surface modes, overlap and occlusion, overflow, interactive updates without re-upload, resource release/restore, MSAA |
+| `gpu_csg_render_tests` (Vulkan) | subtraction, paint, precedence, opacity, surface modes, overlap and occlusion, overflow, interactive updates without re-upload, resource release/restore, MSAA, picking (base, cut face, far wall, hole, invisible tools, layers, nearest vs ordinary meshes, MSAA) and surface coordinates |
 | `gpu_csg_quick_tests` (Vulkan) | `CSGVisualizer`, `MeshView.csgRole`, `sceneError`, QML scene rendering without validation messages |
 
 Run with `ctest -R csg`. The GPU tests skip without a Vulkan device (`MVX_REQUIRE_GPU=1` makes that a failure).

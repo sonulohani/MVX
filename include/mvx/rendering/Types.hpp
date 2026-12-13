@@ -32,15 +32,24 @@ inline constexpr RenderCategory Peeled{6};
 inline constexpr RenderCategory CsgCollect{7};
 inline constexpr RenderCategory CsgResolveOpaque{8};
 inline constexpr RenderCategory CsgResolveBlend{9};
+/// Depth-bounded translucent contributors (volumes, CSG results) while depth peeling is active: drawn once per slab
+/// between two peel layers (see docs/unified_transparency.md). Renderers should use
+/// FramePrepareContext::submitTranslucent() instead of naming this category.
+inline constexpr RenderCategory Slab{10};
+/// Screen-space annotations (line overlays, crosshairs): drawn after every translucent contributor in every
+/// transparency mode, interleaved by sort key, without depth test.
+inline constexpr RenderCategory Annotation{11};
 } // namespace categories
 
 enum class LoadOp { Clear, Load };
 
-/// How translucent meshes are combined.
+/// How translucent geometry is combined. The chosen mode applies to every renderer (meshes, volumes, CSG results);
+/// see docs/unified_transparency.md.
 enum class TransparencyMode {
-    Sorted,          ///< back-to-front alpha blending (exact for non-intersecting geometry, order dependent)
+    Sorted,          ///< one back-to-front queue of objects (exact for non-intersecting objects, order dependent)
     WeightedBlended, ///< weighted blended OIT: order independent, approximate; single-sampled targets only
-    DepthPeeling,    ///< exact for up to RenderConfig::depthPeelLayers layers per pixel; one pass per layer
+    DepthPeeling,    ///< exact per pixel for up to RenderConfig::depthPeelLayers mesh layers; volumes and CSG results
+                     ///< are integrated between the layers; single-sampled targets only
 };
 
 /// Per-frame information handed to passes (conditional execution, animation).

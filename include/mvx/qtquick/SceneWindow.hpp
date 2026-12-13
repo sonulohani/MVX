@@ -34,6 +34,15 @@ class MVX_QTQUICK_EXPORT SceneWindow : public QQuickRhiItem {
     /// The same messages are logged. Rendering continues without the dropped operands.
     Q_PROPERTY(QString sceneError READ sceneError NOTIFY sceneErrorChanged)
     Q_PROPERTY(int framesRendered READ framesRendered NOTIFY framesRenderedChanged)
+    /// GPU memory MVX tracks on the scene graph's device, summed over all SceneWindows (a mesh or volume shown
+    /// in several views is counted once). Updated with the frame count.
+    Q_PROPERTY(qulonglong gpuMemoryBytes READ gpuMemoryBytes NOTIFY gpuStatsChanged)
+    /// Bytes of GPU mesh data of the session's meshes; one copy however many SceneWindows show them.
+    Q_PROPERTY(qulonglong gpuMeshBytes READ gpuMeshBytes NOTIFY gpuStatsChanged)
+    /// Mesh uploads the (shared) mesh cache performed so far.
+    Q_PROPERTY(qulonglong gpuMeshUploads READ gpuMeshUploads NOTIFY gpuStatsChanged)
+    /// Number of MVX views (SceneWindows with an engine) sharing this item's Vulkan device.
+    Q_PROPERTY(int gpuDeviceViews READ gpuDeviceViews NOTIFY gpuStatsChanged)
 public:
     explicit SceneWindow(QQuickItem* parent = nullptr);
     ~SceneWindow() override;
@@ -45,6 +54,10 @@ public:
     [[nodiscard]] QString error() const { return m_error; }
     [[nodiscard]] QString sceneError() const { return m_sceneError; }
     [[nodiscard]] int framesRendered() const noexcept { return m_frames; }
+    [[nodiscard]] qulonglong gpuMemoryBytes() const noexcept { return m_gpu.memoryBytes; }
+    [[nodiscard]] qulonglong gpuMeshBytes() const noexcept { return m_gpu.meshBytes; }
+    [[nodiscard]] qulonglong gpuMeshUploads() const noexcept { return m_gpu.meshUploads; }
+    [[nodiscard]] int gpuDeviceViews() const noexcept { return m_gpu.deviceViews; }
 
     /// GPU pick at item coordinates (top-left origin). Returns a request id; the answer arrives
     /// asynchronously, on a later frame, as `picked` with the same id. Nothing is ray cast on the CPU:
@@ -57,6 +70,7 @@ signals:
     void errorChanged();
     void sceneErrorChanged();
     void framesRenderedChanged();
+    void gpuStatsChanged();
     /// A click (press and release within a few pixels): item coordinates and the Qt::MouseButton.
     void clicked(qreal x, qreal y, int button);
     /// Result of pick(): `hit` is false when no mesh is under the pixel. `point` is the world-space
@@ -72,7 +86,13 @@ protected:
 
 private:
     friend class SceneWindowRenderer;
-    void reportRenderState(const QString& error, const QString& sceneError, int frames); // GUI thread (queued from the renderer)
+    struct GpuStats {
+        qulonglong memoryBytes = 0, meshBytes = 0, meshUploads = 0;
+        int deviceViews = 0;
+        friend bool operator==(const GpuStats&, const GpuStats&) = default;
+    };
+    void reportRenderState(const QString& error, const QString& sceneError, int frames, const GpuStats& gpu); // GUI thread (queued from the renderer)
+    GpuStats m_gpu;
     struct PickRequest {
         int id;
         QPointF pos; ///< item coordinates

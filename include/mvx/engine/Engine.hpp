@@ -20,6 +20,7 @@
 #include <mvx/rendering/GpuMeshCache.hpp>
 #include <mvx/rendering/MeshPicker.hpp>
 #include <mvx/rendering/OitTargets.hpp>
+#include <mvx/rendering/OpaqueDepth.hpp>
 #include <mvx/rendering/PeelTargets.hpp>
 #include <mvx/rendering/RenderGraph.hpp>
 #include <mvx/rendering/Renderer.hpp>
@@ -63,10 +64,14 @@ public:
 
     [[nodiscard]] const EngineConfig& config() const noexcept { return m_config; }
     [[nodiscard]] GraphicsContext& graphics() noexcept { return *m_graphics; }
+    /// Device-wide GPU state of this engine's device (pass it to EngineBuilder::useSharedResources, or use
+    /// EngineBuilder::shareResourcesWith, to let another engine share meshes, volumes and accounting).
+    [[nodiscard]] const std::shared_ptr<SharedGpuResources>& sharedResources() const noexcept { return m_graphics->sharedResources(); }
     [[nodiscard]] IMeshProvider& meshProvider() noexcept { return *m_meshProvider; }
     /// The built-in in-memory provider, or nullptr when the application injected its own.
     [[nodiscard]] MeshLibrary* meshLibrary() noexcept { return m_defaultLibrary; }
     [[nodiscard]] RendererRegistry& renderers() noexcept { return m_renderers; }
+    /// The GPU mesh cache; shared with every engine on the same device and mesh provider.
     [[nodiscard]] GpuMeshCache& gpuMeshes() noexcept { return *m_meshCache; }
     [[nodiscard]] const SceneExtractor& extractor() const noexcept { return m_extractor; }
 
@@ -78,6 +83,8 @@ public:
     /// Scene-owning thread: brings transforms up to date and returns an
     /// immutable snapshot (re-extracted only when the scene changed).
     [[nodiscard]] std::shared_ptr<const SceneRenderData> extract(Scene& scene);
+    /// What the last extract() that actually extracted did (incremental or full, reused/redone items).
+    [[nodiscard]] const ExtractionStats& lastExtractionStats() const noexcept { return m_extractState.lastStats(); }
 
     /// Single-threaded convenience: extract() + renderSnapshot().
     [[nodiscard]] Result<FrameStats> render(Scene& scene, Entity camera, const RenderTargetInfo& target,
@@ -136,13 +143,15 @@ private:
     std::unique_ptr<GraphicsContext> m_graphics;
     std::shared_ptr<IMeshProvider> m_meshProvider;
     MeshLibrary* m_defaultLibrary = nullptr;
-    std::unique_ptr<GpuMeshCache> m_meshCache;
+    std::shared_ptr<GpuMeshCache> m_meshCache;   // shared with the other engines of the device that use the same provider
     RendererRegistry m_renderers;
     SceneExtractor m_extractor;
+    ExtractionState m_extractState;
     std::unique_ptr<OitTargets> m_oit;
     bool m_oitWarned = false;
     std::unique_ptr<PeelTargets> m_peel;
     bool m_peelWarned = false;
+    std::unique_ptr<OpaqueDepth> m_opaqueDepth;   ///< sampleable opaque depth, created on first use
     [[nodiscard]] PeelTargets* peelFor(const RenderTargetInfo& target);
     [[nodiscard]] OitTargets* oitFor(const RenderTargetInfo& target);
     MeshPicker m_picker;   // after m_graphics: released before the context

@@ -11,6 +11,7 @@
 
 #include <mvx/rendering/RenderGraph.hpp>
 #include <mvx/rendering/OitTargets.hpp>
+#include <mvx/rendering/OpaqueDepth.hpp>
 #include <mvx/rendering/PeelTargets.hpp>
 #include <mvx/rendering/Renderer.hpp>
 
@@ -63,6 +64,17 @@ public:
     void setPeel(PeelTargets* peel) noexcept { m_peel = peel; }
     /// Layer reported to renderers by drawQueue() (-1 outside peeling).
     void setPeelLayer(int layer) noexcept { m_peelLayer = layer; }
+    /// Copy of the opaque depth (OpaqueDepth), or nullptr when no renderer asked for it this frame.
+    [[nodiscard]] OpaqueDepth* opaqueDepth() const noexcept { return m_opaqueDepth; }
+    void setOpaqueDepth(OpaqueDepth* depth) noexcept { m_opaqueDepth = depth; }
+    /// Records the opaque depth copy if a renderer asked for it and it was not recorded yet this frame. Call it
+    /// outside a render pass, before the first pass that draws translucent queues (the built-in ones do). Also
+    /// points translucentRange().opaqueDepth at the copy.
+    void recordOpaqueDepth();
+    /// The depth interval handed to renderers by drawQueue()/drawQueueInterleaved() (RenderContext::translucentRange()).
+    [[nodiscard]] TranslucentRange& translucentRange() noexcept { return m_range; }
+    [[nodiscard]] TransparencyMode transparencyMode() const noexcept { return m_mode; }
+    void setTransparencyMode(TransparencyMode mode) noexcept { m_mode = mode; }
     /// The registered renderer with this id (passes that cooperate with one renderer), or nullptr.
     [[nodiscard]] IRenderer* findRenderer(RendererId id) const { return m_renderers.find(id); }
     [[nodiscard]] bool queueEmpty(RenderCategory category) const { return m_queues.queue(category).empty(); }
@@ -86,6 +98,9 @@ public:
     /// Invokes every renderer that submitted entries to `category`, in renderer
     /// draw order, each with its own slice of the sorted queue.
     void drawQueue(RenderCategory category);
+    /// Like drawQueue(), but in global sort-key order: consecutive entries of the same renderer form one
+    /// IRenderer::render() call, so objects of different renderers (meshes, volumes, CSG) interleave by depth.
+    void drawQueueInterleaved(RenderCategory category);
 
 private:
     GraphicsContext& m_graphics;
@@ -102,6 +117,10 @@ private:
     OitTargets* m_oit = nullptr;
     PeelTargets* m_peel = nullptr;
     int m_peelLayer = -1;
+    OpaqueDepth* m_opaqueDepth = nullptr;
+    TranslucentRange m_range;
+    TransparencyMode m_mode = TransparencyMode::Sorted;
+    bool m_depthRecorded = false;
 };
 
 /// Executes the passes of a compiled graph in order, skipping disabled ones.

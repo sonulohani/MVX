@@ -30,6 +30,18 @@ EngineBuilder& EngineBuilder::useExternalContext(const rhi::NativeDeviceHandles&
     m_externalDevice = device;
     return *this;
 }
+EngineBuilder& EngineBuilder::useSharedResources(std::shared_ptr<SharedGpuResources> resources)
+{
+    m_sharedResources = std::move(resources);
+    return *this;
+}
+EngineBuilder& EngineBuilder::shareResourcesWith(Engine& other)
+{
+    m_sharedResources = other.sharedResources();
+    m_sharedProvider = other.m_meshProvider;
+    m_sharedDefaultLibrary = other.m_defaultLibrary;
+    return *this;
+}
 EngineBuilder& EngineBuilder::setRenderGraph(RenderGraph graph)
 {
     m_graph = std::move(graph);
@@ -56,8 +68,13 @@ Result<std::unique_ptr<Engine>> EngineBuilder::build()
     engine->m_config = m_config;
     engine->m_log = log;
 
-    // Graphics context: owned (Model A) or borrowed (Model B).
-    if (m_externalDevice) {
+    // Graphics context: a further view of an existing device, owned (Model A) or borrowed (Model B).
+    if (m_sharedResources) {
+        auto ctx = GraphicsContext::createShared(m_sharedResources, log);
+        if (!ctx)
+            return ctx.error();
+        engine->m_graphics = std::move(ctx).value();
+    } else if (m_externalDevice) {
         auto ctx = GraphicsContext::adopt(*m_externalDevice, log);
         if (!ctx)
             return ctx.error();
@@ -72,12 +89,21 @@ Result<std::unique_ptr<Engine>> EngineBuilder::build()
     // Asset access.
     if (m_meshProvider) {
         engine->m_meshProvider = m_meshProvider;
+    } else if (m_sharedProvider) {
+        engine->m_meshProvider = m_sharedProvider;
+        engine->m_defaultLibrary = m_sharedDefaultLibrary;
     } else {
         auto lib = std::make_shared<MeshLibrary>();
         engine->m_defaultLibrary = lib.get();
         engine->m_meshProvider = std::move(lib);
     }
-    engine->m_meshCache = std::make_unique<GpuMeshCache>(*engine->m_graphics, engine->m_meshProvider, log);
+    // One cache per (device, mesh provider): engines of the same device that use the same provider share it.
+    {
+        GraphicsContext& gfx = *engine->m_graphics;
+        const std::shared_ptr<IMeshProvider>& provider = engine->m_meshProvider;
+        engine->m_meshCache = gfx.sharedResources()->acquire<GpuMeshCache>(
+            provider.get(), [&] { return std::make_shared<GpuMeshCache>(gfx, provider, log); });
+    }
     engine->m_meshCache->setEvictionAge(m_config.resources.meshEvictionFrames);
 
     // Renderers.

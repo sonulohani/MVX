@@ -7,9 +7,14 @@
 #pragma once
 
 #include <mvx/detail/shaders_csg.hpp>
+#include <mvx/detail/shaders_csg_oit.hpp>
 
 namespace mvx {
 
-inline void registerCsgShaders() { detail::registerShaders_csg(); }
+inline void registerCsgShaders()
+{
+    detail::registerShaders_csg();
+    detail::registerShaders_csg_oit();
+}
 
 } // namespace mvx

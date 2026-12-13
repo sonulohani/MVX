@@ -87,6 +87,44 @@ Result<FrameStats> renderTo(Rig& rig, Image& out)
     return rig.engine->render(rig.scene, rig.camera, RenderTargetInfo::fromOffscreen(*rig.target), opts);
 }
 
+/// A second view of `owner`'s device and volume library: own engine, renderer, target and scene.
+bool setupSharedRig(Rig& rig, Rig& owner)
+{
+    rig.library = owner.library;
+    rig.handle = owner.handle;
+    EngineConfig cfg;
+    cfg.graphics = test::testGraphicsConfig();
+    EngineBuilder builder;
+    builder.setConfig(cfg).setLogger(test::testLog().logger()).shareResourcesWith(*owner.engine);
+    builder.addExtractor<VolumeComponent, VolumeItem>(volumeExtractor());
+    auto renderer = std::make_unique<VolumeRenderer>(rig.library);
+    rig.renderer = renderer.get();
+    builder.addRenderer(std::move(renderer));
+    auto e = builder.build();
+    if (!e) {
+        qWarning() << QString::fromStdString(e.error().message);
+        return false;
+    }
+    rig.engine = std::move(e).value();
+    auto t = OffscreenTarget::create(rig.engine->graphics(), Size(128, 128));
+    if (!t)
+        return false;
+    rig.target = std::move(t).value();
+    rig.camera = rig.scene.createEntity("Camera");
+    CameraComponent cam;
+    cam.projection = CameraComponent::Projection::Orthographic;
+    cam.orthoHeight = 160.0;
+    cam.nearPlane = 1.0;
+    cam.farPlane = 1000.0;
+    rig.scene.addComponent<CameraComponent>(rig.camera, cam);
+    rig.scene.setLocalTransform(rig.camera, Transform::fromTranslation({0, 0, 300}));
+    rig.volumeEntity = rig.scene.createEntity("Volume");
+    VolumeComponent vc;
+    vc.volume = rig.handle;
+    rig.scene.addComponent<VolumeComponent>(rig.volumeEntity, vc);
+    return true;
+}
+
 int gray(const Image& img, double xMm, double yMm = 0.0)
 {
     return test::pixelColor(img, static_cast<int>(64 + 0.8 * xMm), static_cast<int>(64 - 0.8 * yMm)).red();
@@ -243,6 +281,123 @@ private slots:
         QVERIFY(stats.ok());
         QCOMPARE(stats.value().drawCalls, 0u);
         QVERIFY(isBackground(test::pixelColor(img, 64, 64)));
+    }
+
+    // ------------------------------------------------------------ shared GPU resources (ADR-0014)
+
+    void enginesSharingResourcesUploadAVolumeOnceAndCountItOnce()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        Rig a, b;
+        QVERIFY(setupRig(a));
+        QVERIFY(setupSharedRig(b, a));
+        QVERIFY(a.engine->graphics().rhi() == b.engine->graphics().rhi());
+        const auto configureMip = [](VolumeComponent& v) {
+            v.mode = VolumeRenderMode::Mip;
+            v.transferFunction = TransferFunction::opaqueGrayscale();
+        };
+        configure(a, configureMip);
+        configure(b, configureMip);
+        const std::int64_t volumeBytes = a.library->volume(a.handle)->byteSize();
+
+        const auto base = a.engine->graphics().trackedGpuBytes();   // both targets already counted
+        Image ia, ib;
+        QVERIFY(renderTo(a, ia).ok());
+        QVERIFY(renderTo(b, ib).ok());
+        QCOMPARE(a.renderer->textureUploads(), 1ull);
+        QCOMPARE(b.renderer->textureUploads(), 0ull);   // b uses a's texture
+        QCOMPARE(b.renderer->residentVolumes(), std::size_t(1));
+        QCOMPARE(std::int64_t(a.engine->graphics().trackedGpuBytes() - base), volumeBytes);   // exactly one copy
+        QVERIFY(test::sameImage(ia, ib));
+        QVERIFY(gray(ib, 19) > 250);
+        for (int i = 0; i < 3; ++i) {
+            QVERIFY(renderTo(a, ia).ok());
+            QVERIFY(renderTo(b, ib).ok());
+        }
+        QCOMPARE(a.renderer->textureUploads() + b.renderer->textureUploads(), 1ull);
+
+        // The same volume on a solo engine renders the same pixels.
+        Rig solo;
+        QVERIFY(setupRig(solo));
+        configure(solo, configureMip);
+        Image is;
+        QVERIFY(renderTo(solo, is).ok());
+        QVERIFY(test::sameImage(is, ia));
+        QCOMPARE((qulonglong)a.engine->graphics().validationMessageCount(), (qulonglong)0);
+    }
+
+    void aVolumeLivesUntilItsLastViewLetsGoAndNothingLeaks()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        for (const bool ownerFirst : {true, false}) {
+            Rig a, b;
+            QVERIFY(setupRig(a));
+            QVERIFY(setupSharedRig(b, a));
+            configure(a, [](VolumeComponent& v) { v.mode = VolumeRenderMode::Mip; });
+            configure(b, [](VolumeComponent& v) { v.mode = VolumeRenderMode::Mip; });
+            std::shared_ptr<SharedGpuResources> hub = a.engine->sharedResources();
+            Image ia, ib;
+            QVERIFY(renderTo(a, ia).ok());
+            QVERIFY(renderTo(b, ib).ok());
+            const auto both = hub->trackedBytes();
+
+            Rig& gone = ownerFirst ? a : b;
+            Rig& stays = ownerFirst ? b : a;
+            gone.target.reset();
+            gone.engine.reset();   // the renderer (and its pin on the texture) goes with its engine
+            QVERIFY(hub->trackedBytes() < both);   // only its target left
+            QCOMPARE(hub->viewCount(), 1);
+            Image img;
+            for (int i = 0; i < 3; ++i) {
+                QVERIFY(renderTo(stays, img).ok());
+                QVERIFY(gray(img, 19) > 250);   // the texture survived with the remaining view
+            }
+            QCOMPARE(stays.renderer->textureUploads(), ownerFirst ? 0ull : 1ull);
+            QCOMPARE((qulonglong)hub->validationMessageCount(), (qulonglong)0);
+            stays.target.reset();
+            stays.engine.reset();
+            QCOMPARE(hub->trackedBytes(), std::uint64_t{0});
+            QCOMPARE(hub->liveCacheCount(), std::size_t{0});
+            std::weak_ptr<SharedGpuResources> weak = hub;
+            hub.reset();
+            QVERIFY(weak.expired());
+        }
+    }
+
+    void aVolumeRevisionBumpIsReuploadedOnceAndSeenByAllViews()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        Rig a, b;
+        QVERIFY(setupRig(a));
+        QVERIFY(setupSharedRig(b, a));
+        const auto mip = [](VolumeComponent& v) {
+            v.mode = VolumeRenderMode::Mip;
+            v.transferFunction = TransferFunction::opaqueGrayscale();
+        };
+        configure(a, mip);
+        configure(b, mip);
+        Image ia, ib;
+        QVERIFY(renderTo(a, ia).ok());
+        QVERIFY(renderTo(b, ib).ok());
+        const auto bytes = a.engine->graphics().trackedGpuBytes();
+        QVERIFY(gray(ia, 19) > 250);
+
+        // Same size, different content: a bright sphere in air now, so the old bone sphere position is dark.
+        auto next = makeSpherePhantom({64, 64, 64}, {2, 2, 2}, 10.0, 800, -1000);
+        QVERIFY(next.ok());
+        QVERIFY(a.library->update(a.handle, next.value()).ok());
+        QVERIFY(renderTo(b, ib).ok());   // b draws first this time
+        QCOMPARE(b.renderer->textureUploads(), 1ull);
+        QVERIFY(renderTo(a, ia).ok());
+        QCOMPARE(a.renderer->textureUploads(), 1ull);   // still only its first: it picked up b's upload
+        QVERIFY(test::sameImage(ia, ib));
+        QVERIFY(gray(ia, 19) < 60);     // the old content is gone from both views
+        QVERIFY(gray(ia, 0) > 250);     // the new sphere is in the centre
+        QCOMPARE(a.engine->graphics().trackedGpuBytes(), bytes);   // the stale texture was released: nothing leaked
+        QCOMPARE((qulonglong)a.engine->graphics().validationMessageCount(), (qulonglong)0);
     }
 
     void volumesOverTheLimitAreDownsampledAndStillPlacedCorrectly()

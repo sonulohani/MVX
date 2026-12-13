@@ -4,6 +4,7 @@
 // This file is part of MVX and is licensed under the MIT License.
 // See the LICENSE file in the project root for the full license text.
 
+#include <atomic>
 #include "VkInternal.hpp"
 
 #include <algorithm>
@@ -81,6 +82,14 @@ Texture::Texture(Device* dev, Format format, Size size, int depth, int samples, 
 
 Texture::~Texture() { destroy(); }
 
+namespace {
+std::uint64_t nextTextureSerial()
+{
+    static std::atomic<std::uint64_t> counter{0};
+    return ++counter;
+}
+} // namespace
+
 void Texture::destroy()
 {
     if (!device())
@@ -130,6 +139,7 @@ bool Texture::create()
     if (!device() || m_size.isEmpty() || m_depth < 1 || m_format == UnknownFormat)
         return false;
     destroy();
+    m_serial = nextTextureSerial();
     auto& dv = dev(*this);
     const bool threeD = (m_flags & ThreeDimensional) != 0;
     const bool depthFmt = isDepthFormat(m_format);
@@ -149,6 +159,8 @@ bool Texture::create()
     ci.usage = 0;
     if (m_samples <= 1)
         ci.usage |= VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    else if (depthFmt && (dv.props.limits.sampledImageDepthSampleCounts & ci.samples) != 0)
+        ci.usage |= VK_IMAGE_USAGE_SAMPLED_BIT; // multisampled depth can be read by a shader (OpaqueDepth resolves it)
     if (m_flags & RenderTarget)
         ci.usage |= depthFmt ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     if (ci.usage == 0)
@@ -177,6 +189,7 @@ bool Texture::createFrom(NativeTexture src)
     if (!device() || !src.object || m_format == UnknownFormat)
         return false;
     destroy();
+    m_serial = nextTextureSerial();
     auto& dv = dev(*this);
     d->image = reinterpret_cast<VkImage>(src.object);
     d->vkFormat = toVkFormat(m_format, dv);

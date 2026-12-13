@@ -6,6 +6,9 @@
 
 #include <mvx/graphics/GraphicsContext.hpp>
 
+#include <algorithm>
+#include <mutex>
+
 namespace mvx {
 
 namespace {
@@ -23,7 +26,62 @@ rhi::DeviceCreateInfo toCreateInfo(const GraphicsConfig& c)
     return info;
 }
 
+/// VkDevice handle -> the SharedGpuResources of the adopted contexts over it (weak: the last context
+/// to go frees the device wrapper). Leaked on purpose so it outlives static destruction order issues.
+struct AdoptRegistry {
+    std::mutex mutex;
+    std::map<void*, std::weak_ptr<SharedGpuResources>> byDevice;
+};
+AdoptRegistry& adoptRegistry()
+{
+    static auto* r = new AdoptRegistry;
+    return *r;
+}
+
 } // namespace
+
+SharedGpuResources::~SharedGpuResources()
+{
+    if (m_adoptedKey) {
+        AdoptRegistry& reg = adoptRegistry();
+        std::lock_guard lock(reg.mutex);
+        const auto it = reg.byDevice.find(m_adoptedKey);
+        if (it != reg.byDevice.end() && it->second.expired()) // a newer owner of the handle keeps its entry
+            reg.byDevice.erase(it);
+    }
+    m_caches.clear();   // weak references: nothing to free, but nothing may outlive the device below
+    m_device.reset();
+}
+
+bool SharedGpuResources::ownsDevice() const noexcept { return m_device && m_device->ownsDevice(); }
+
+std::size_t SharedGpuResources::liveCacheCount() const
+{
+    std::lock_guard lock(m_mutex);
+    std::size_t n = 0;
+    for (const auto& [k, w] : m_caches)
+        n += w.expired() ? 0 : 1;
+    return n;
+}
+
+std::shared_ptr<void> SharedGpuResources::acquireImpl(std::type_index type, const void* key,
+                                                       const std::function<std::shared_ptr<void>()>& make)
+{
+    std::lock_guard lock(m_mutex);
+    const auto k = std::make_pair(type, key);
+    auto it = m_caches.find(k);
+    if (it != m_caches.end()) {
+        if (auto alive = it->second.lock())
+            return alive;
+    }
+    std::shared_ptr<void> created = make();
+    if (!created)
+        return nullptr;
+    for (auto e = m_caches.begin(); e != m_caches.end();)   // drop entries of caches that are gone
+        e = e->second.expired() && e->first != k ? m_caches.erase(e) : std::next(e);
+    m_caches[k] = created;
+    return created;
+}
 
 std::vector<AdapterInfo> GraphicsContext::enumerateAdapters(const GraphicsConfig& config)
 {
@@ -41,32 +99,37 @@ Result<std::unique_ptr<GraphicsContext>> GraphicsContext::createOwned(const Grap
     std::unique_ptr<GraphicsContext> ctx(new GraphicsContext);
     ctx->m_log = log.withCategory("graphics");
     ctx->m_ownership = ContextOwnership::Owned;
+    ctx->m_shared.reset(new SharedGpuResources);
 
     rhi::DeviceCreateInfo info = toCreateInfo(config);
-    GraphicsContext* raw = ctx.get();
-    info.messageCallback = [raw](int severity, const std::string& message) {
+    SharedGpuResources* hub = ctx->m_shared.get();
+    const Log ctxLog = ctx->m_log;
+    info.messageCallback = [hub, ctxLog](int severity, const std::string& message) {
         if (severity == 3) { // notice from MVX itself, not a validation finding
-            raw->m_log.warning(message);
+            ctxLog.warning(message);
         } else if (severity >= 1) {
-            raw->m_validationCount.fetch_add(1);
+            hub->m_validationCount.fetch_add(1);
             if (severity >= 2)
-                raw->m_log.error("vulkan: " + message);
+                ctxLog.error("vulkan: " + message);
             else
-                raw->m_log.warning("vulkan: " + message);
+                ctxLog.warning("vulkan: " + message);
         }
     };
 
     std::string error;
-    ctx->m_device = rhi::Device::create(info, &error);
+    hub->m_device = rhi::Device::create(info, &error);
+    ctx->m_device = hub->m_device.get();
+    hub->m_thread = std::this_thread::get_id();
     if (!ctx->m_device) {
         if (config.adapterIndex >= 0 && config.adapterIndex >= static_cast<int>(enumerateAdapters(config).size()))
             return makeError(ErrorCode::InvalidConfiguration, error.empty() ? "adapterIndex out of range" : error);
         return makeError(ErrorCode::GraphicsInitFailed, error.empty() ? "Vulkan device creation failed" : error);
     }
-    ctx->m_validationActive = config.validationEnabled && ctx->m_device->validationActive();
+    hub->m_validationActive = config.validationEnabled && ctx->m_device->validationActive();
     ctx->queryCapabilities();
+    ctx->attach();
     ctx->m_log.info("Vulkan device created on '" + ctx->m_caps.deviceName + "'" +
-                    (ctx->m_validationActive ? " (validation on)" : ""));
+                    (hub->m_validationActive ? " (validation on)" : ""));
     return ctx;
 }
 
@@ -75,13 +138,65 @@ Result<std::unique_ptr<GraphicsContext>> GraphicsContext::adopt(const rhi::Nativ
     std::unique_ptr<GraphicsContext> ctx(new GraphicsContext);
     ctx->m_log = log.withCategory("graphics");
     ctx->m_ownership = ContextOwnership::Borrowed;
-    std::string error;
-    ctx->m_device = rhi::Device::adopt(handles, &error);
-    if (!ctx->m_device)
-        return makeError(ErrorCode::GraphicsInitFailed, error.empty() ? "adopting the Vulkan device failed" : error);
+
+    // One rhi::Device per VkDevice: views of one host share it (and its caches). Only sound on the thread
+    // the device was adopted on, and when the frame ring is long enough for this host's frames in flight.
+    AdoptRegistry& reg = adoptRegistry();
+    const std::size_t wantedSlots = static_cast<std::size_t>(std::clamp(handles.hostFramesInFlight + 1, 2, 8));
+    if (handles.device) {
+        std::lock_guard lock(reg.mutex);
+        if (auto it = reg.byDevice.find(handles.device); it != reg.byDevice.end()) {
+            if (auto existing = it->second.lock()) {
+                if (existing->m_thread == std::this_thread::get_id() && existing->m_slotCount >= wantedSlots) {
+                    ctx->m_shared = std::move(existing);
+                } else {
+                    ctx->m_log.warning("the Vulkan device is already adopted on another thread or with fewer frames in "
+                                       "flight; this context gets a device wrapper of its own and shares nothing");
+                }
+            }
+        }
+    }
+    if (!ctx->m_shared) {
+        std::string error;
+        auto device = rhi::Device::adopt(handles, &error);
+        if (!device)
+            return makeError(ErrorCode::GraphicsInitFailed, error.empty() ? "adopting the Vulkan device failed" : error);
+        ctx->m_shared.reset(new SharedGpuResources);
+        ctx->m_shared->m_device = std::move(device);
+        ctx->m_shared->m_thread = std::this_thread::get_id();
+        ctx->m_shared->m_slotCount = static_cast<std::size_t>(ctx->m_shared->m_device->resourceLimit(rhi::ResourceLimit::FramesInFlight));
+        std::lock_guard lock(reg.mutex);
+        auto& slot = reg.byDevice[handles.device];
+        if (slot.expired()) { // otherwise a non-shareable twin owns the entry
+            slot = ctx->m_shared;
+            ctx->m_shared->m_adoptedKey = handles.device;
+        }
+    }
+    ctx->m_device = ctx->m_shared->device();
     ctx->queryCapabilities();
+    ctx->attach();
     ctx->m_log.info("adopted Vulkan device '" + ctx->m_caps.deviceName + "'");
     return ctx;
+}
+
+Result<std::unique_ptr<GraphicsContext>> GraphicsContext::createShared(std::shared_ptr<SharedGpuResources> resources, Log log)
+{
+    if (!resources || !resources->device())
+        return makeError(ErrorCode::InvalidArgument, "createShared needs the SharedGpuResources of a live device");
+    std::unique_ptr<GraphicsContext> ctx(new GraphicsContext);
+    ctx->m_log = log.withCategory("graphics");
+    ctx->m_ownership = resources->ownsDevice() ? ContextOwnership::Owned : ContextOwnership::Borrowed;
+    ctx->m_shared = std::move(resources);
+    ctx->m_device = ctx->m_shared->device();
+    ctx->queryCapabilities();
+    ctx->attach();
+    return ctx;
+}
+
+void GraphicsContext::attach() noexcept
+{
+    m_shared->m_views.fetch_add(1);
+    m_attached = true;
 }
 
 void GraphicsContext::queryCapabilities()
@@ -102,9 +217,11 @@ void GraphicsContext::queryCapabilities()
 
 GraphicsContext::~GraphicsContext()
 {
-    // Resources are released by the device. An owned device is destroyed here; an adopted one is only
-    // detached (its Vulkan objects stay with the host).
-    m_device.reset();
+    // The device and its resources go away with the last context/cache using the SharedGpuResources. An
+    // owned device is destroyed then; an adopted one is only detached (its Vulkan objects stay with the host).
+    if (m_attached)
+        m_shared->m_views.fetch_sub(1);
+    m_shared.reset();
 }
 
 namespace {
@@ -140,7 +257,7 @@ Result<void> GraphicsContext::endOffscreenFrame()
 Result<rhi::CommandBuffer*> GraphicsContext::beginHostedFrame(void* vkCommandBuffer)
 {
     rhi::CommandBuffer* cb = nullptr;
-    const auto r = m_device->beginHostedFrame(vkCommandBuffer, &cb);
+    const auto r = m_device->beginHostedFrame(vkCommandBuffer, &cb, this);
     if (r != rhi::Device::FrameOpSuccess)
         return frameError(r, "beginHostedFrame");
     return cb;

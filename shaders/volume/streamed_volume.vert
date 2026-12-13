@@ -5,20 +5,13 @@
 // See the LICENSE file in the project root for the full license text.
 
 #version 440
+#extension GL_GOOGLE_include_directive : require
+#include "volume_common.glsl"
 
 layout(location = 0) out vec3 vTex;
 
 layout(std140, binding = 0) uniform StreamedVolumeData {
-    mat4 viewProj;      // world -> clip
-    mat4 texToWorld;    // level-0 unit box in texture space -> world
-    mat4 gradToWorld;   // texture-space gradient -> world-space gradient (linear part)
-    vec4 eyeTex;        // xyz: eye in texture space, w: 1 when the eye is inside the box
-    vec4 lightDir;      // xyz: direction towards the light (world)
-    vec4 encoding;      // x, y: windowed = texel * x + y
-    vec4 params;        // x: step (mm), y: reference step (mm), z: opacity scale, w: mode
-    vec4 extentMm;      // xyz: box size in mm
-    vec4 invDims;       // xyz: one level-0 voxel in texture space, w: shaded
-    vec4 plane;         // slice plane in texture space: dot(xyz, p) = w
+    MVX_VOLUME_COMMON_FIELDS
     vec4 dims0;         // xyz: level-0 voxels, w: brick size
     vec4 cellSize;      // xyz: one page table cell (brick) in texture space, w: brick border
     vec4 atlasInfo;     // xyz: brick atlas size in texels, w: texels per slot edge

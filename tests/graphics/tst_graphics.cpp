@@ -9,6 +9,7 @@
 #include <GpuTestSupport.hpp>
 
 #include <cstring>
+#include <thread>
 
 #include <mvx/graphics/GpuResources.hpp>
 #include <mvx/graphics/OffscreenTarget.hpp>
@@ -144,6 +145,14 @@ public:
     template<class F>
     bool frame(F&& record)
     {
+        return frames({&m_ctx}, [&](std::size_t, rhi::CommandBuffer* cb) { record(cb); });
+    }
+
+    /// One host frame with several views (contexts over one device) recording into the same command buffer,
+    /// one after the other: `record(viewIndex, cb)` runs between that view's begin/endHostedFrame.
+    template<class F>
+    bool frames(const std::vector<GraphicsContext*>& views, F&& record)
+    {
         const int i = m_next++ % kRing;
         vkWaitForFences(m_n.device, 1, &m_fences[i], VK_TRUE, UINT64_MAX);
         vkResetFences(m_n.device, 1, &m_fences[i]);
@@ -153,12 +162,14 @@ public:
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         if (vkBeginCommandBuffer(m_cmds[i], &bi) != VK_SUCCESS)
             return false;
-        auto cb = m_ctx.beginHostedFrame(m_cmds[i]);
-        if (!cb)
-            return false;
-        record(cb.value());
-        if (!m_ctx.endHostedFrame())
-            return false;
+        for (std::size_t v = 0; v < views.size(); ++v) {
+            auto cb = views[v]->beginHostedFrame(m_cmds[i]);
+            if (!cb)
+                return false;
+            record(v, cb.value());
+            if (!views[v]->endHostedFrame())
+                return false;
+        }
         if (vkEndCommandBuffer(m_cmds[i]) != VK_SUCCESS)
             return false;
         VkSubmitInfo si{};
@@ -706,6 +717,259 @@ private slots:
             const auto c = test::pixelColor(images[f], 32, 48);
             QVERIFY2(f % 2 == 0 ? isRed(c) : isBlue(c), qPrintable(QString("host frame %1: %2").arg(f).arg(c.name())));
         }
+        MVX_VERIFY_NO_VALIDATION_MESSAGES(owner);
+    }
+
+    // ---------------------------------------------------------------- shared device (ADR-0014)
+
+    void adoptedContextsOverOneDeviceShareTheRhiDevice()
+    {
+        MVX_CONTEXT_OR_SKIP(owner);
+        auto a = GraphicsContext::adopt(nativeHandles(*owner), test::testLog());
+        auto b = GraphicsContext::adopt(nativeHandles(*owner), test::testLog());
+        QVERIFY(a.ok() && b.ok());
+        QVERIFY(a.value()->rhi() == b.value()->rhi());
+        QVERIFY(a.value()->sharedResources() == b.value()->sharedResources());
+        QVERIFY(a.value()->rhi() != owner->rhi());   // the owner wraps the device it created: a separate wrapper
+        QCOMPARE(a.value()->sharedResources()->viewCount(), 2);
+
+        // one accounting for all views
+        const auto before = a.value()->trackedGpuBytes();
+        a.value()->trackAllocation(1000);
+        QCOMPARE(b.value()->trackedGpuBytes(), before + 1000);
+        b.value()->trackAllocation(-1000);
+        QCOMPARE(a.value()->trackedGpuBytes(), before);
+
+        // a context with a longer frame ring than the shared device, or on another thread, gets its own wrapper
+        rhi::NativeDeviceHandles longer = nativeHandles(*owner);
+        longer.hostFramesInFlight = 6;
+        auto c = GraphicsContext::adopt(longer, Log());   // the fallback warning is expected here
+        QVERIFY(c.ok());
+        QVERIFY(c.value()->rhi() != a.value()->rhi());
+        std::unique_ptr<GraphicsContext> other;
+        std::thread([&] {
+            auto r = GraphicsContext::adopt(nativeHandles(*owner), Log());
+            if (r)
+                other = std::move(r).value();
+        }).join();
+        QVERIFY(other);
+        QVERIFY(other->rhi() != a.value()->rhi());
+        other.reset();   // destroyed on this thread: harmless
+        c.value().reset();
+
+        // dropping one view leaves the other fully working; the device wrapper goes with the last one
+        rhi::Device* shared = a.value()->rhi();
+        a.value().reset();
+        QCOMPARE(b.value()->sharedResources()->viewCount(), 1);
+        QVERIFY(b.value()->rhi() == shared);
+        auto buf = adopt(b.value()->rhi()->newBuffer(rhi::Buffer::Immutable, rhi::Buffer::VertexBuffer, 256));
+        QVERIFY(buf->create());
+        std::weak_ptr<SharedGpuResources> weak = b.value()->sharedResources();
+        buf.reset();
+        b.value().reset();
+        QVERIFY(weak.expired());
+        auto again = GraphicsContext::adopt(nativeHandles(*owner), test::testLog());   // registry entry is gone: fresh wrapper
+        QVERIFY(again.ok());
+        QCOMPARE(again.value()->sharedResources()->viewCount(), 1);
+        MVX_VERIFY_NO_VALIDATION_MESSAGES(owner);
+    }
+
+    void createdSharedContextsShareAnOwnedDeviceAndCachesAreReferenceCounted()
+    {
+        MVX_CONTEXT_OR_SKIP(first);
+        auto second = GraphicsContext::createShared(first->sharedResources(), test::testLog());
+        QVERIFY(second.ok());
+        QVERIFY(second.value()->rhi() == first->rhi());
+        QVERIFY(second.value()->ownsDevice());
+        QCOMPARE(first->sharedResources()->viewCount(), 2);
+        QVERIFY(!GraphicsContext::createShared(nullptr).ok());
+
+        struct Probe {
+            Probe(std::shared_ptr<SharedGpuResources> h, bool* flag) : hub(std::move(h)), destroyed(flag) {}
+            ~Probe() { *destroyed = true; }
+            std::shared_ptr<SharedGpuResources> hub;
+            bool* destroyed;
+        };
+        bool destroyed = false;
+        int made = 0;
+        auto factory = [&] {
+            ++made;
+            return std::make_shared<Probe>(first->sharedResources(), &destroyed);
+        };
+        const int keyA = 0, keyB = 0;
+        auto p1 = first->sharedResources()->acquire<Probe>(&keyA, factory);
+        auto p2 = second.value()->sharedResources()->acquire<Probe>(&keyA, factory);
+        QVERIFY(p1 == p2);
+        QCOMPARE(made, 1);
+        bool destroyedB = false;
+        auto other = first->sharedResources()->acquire<Probe>(
+            &keyB, [&] { return std::make_shared<Probe>(first->sharedResources(), &destroyedB); });
+        QVERIFY(other != p1);
+        QCOMPARE(first->sharedResources()->liveCacheCount(), std::size_t(2));
+        other.reset();
+        QVERIFY(destroyedB);
+        p1.reset();
+        QVERIFY(!destroyed);   // p2 still holds the first cache
+        QCOMPARE(first->sharedResources()->liveCacheCount(), std::size_t(1));
+        p2.reset();
+        QVERIFY(destroyed);
+
+        // two views record offscreen frames one after the other on the one device
+        for (GraphicsContext* c : {first.get(), second.value().get()}) {
+            auto cb = c->beginOffscreenFrame();
+            QVERIFY(cb.ok());
+            QVERIFY(c->endOffscreenFrame().ok());
+        }
+        // a cache keeps the device alive; the device (and an owned VkDevice) dies with the last holder
+        bool destroyed2 = false;
+        auto probe = first->sharedResources()->acquire<Probe>(&keyA, [&] {
+            return std::make_shared<Probe>(first->sharedResources(), &destroyed2);
+        });
+        std::weak_ptr<SharedGpuResources> weak = first->sharedResources();
+        first.reset();
+        second.value().reset();
+        QVERIFY(!weak.expired());
+        QVERIFY(probe->hub->device() != nullptr);
+        probe.reset();
+        QVERIFY(destroyed2);
+        QVERIFY(weak.expired());
+    }
+
+    void viewsOfOneHostFrameShareTheFrameSlot()
+    {
+        MVX_CONTEXT_OR_SKIP(owner);
+        auto a = GraphicsContext::adopt(nativeHandles(*owner), test::testLog());
+        auto b = GraphicsContext::adopt(nativeHandles(*owner), test::testLog());
+        QVERIFY(a.ok() && b.ok());
+        GraphicsContext& va = *a.value();
+        GraphicsContext& vb = *b.value();
+        QVERIFY(va.rhi() == vb.rhi());
+        HostRig host(va, rhi::nativeDevice(*owner->rhi()));
+        QVERIFY(host.ok());
+        const Size size(64, 64);
+        auto ta = OffscreenTarget::create(va, size);
+        auto tb = OffscreenTarget::create(vb, size);
+        QVERIFY(ta.ok() && tb.ok());
+        TriRig ra, rb;
+        QVERIFY(ra.init(va, ta.value()->renderPassDescriptor()));
+        auto rbPtr = std::make_unique<TriRig>();
+        QVERIFY(rbPtr->init(vb, tb.value()->renderPassDescriptor()));
+
+        const std::uint64_t slots0 = va.rhi()->frameCount();
+        constexpr int kFrames = 9;
+        struct Got { Image img; int n = 0; };
+        std::vector<Got> got(kFrames * 2);
+        for (int f = 0; f < kFrames; ++f) {
+            // view A draws on even frames, view B on odd ones (dynamic uniform data differs every frame)
+            QVERIFY(host.frames({&va, &vb}, [&](std::size_t v, rhi::CommandBuffer* cb) {
+                GraphicsContext& ctx = v == 0 ? va : vb;
+                TriRig& rig = v == 0 ? ra : *rbPtr;
+                OffscreenTarget& t = v == 0 ? *ta.value() : *tb.value();
+                const bool drawIt = (f % 2 == 0) == (v == 0);
+                rig.draw(ctx.rhi(), cb, t.clearTarget(), size, drawIt ? ctx.clipSpaceCorrection().m.data() : kZeroMatrix, kBlue);
+                rhi::ResourceUpdateBatch* rbatch = ctx.rhi()->nextResourceUpdateBatch();
+                Got* g = &got[static_cast<std::size_t>(f * 2) + v];
+                t.enqueueReadback(rbatch, [g](Image img) {
+                    g->img = std::move(img);
+                    ++g->n;
+                });
+                cb->endPass(rbatch);
+            }));
+            if (f == 3) {
+                rbPtr.reset();   // a view deletes everything its in-flight frames used (retired, not freed)
+                rbPtr = std::make_unique<TriRig>();
+                QVERIFY(rbPtr->init(vb, tb.value()->renderPassDescriptor()));
+            }
+        }
+        // Two views per host frame advanced the slot ring once per host frame, not twice.
+        QCOMPARE(va.rhi()->frameCount() - slots0, std::uint64_t(kFrames));
+        for (int i = 0; i < 8; ++i)
+            QVERIFY(host.frames({&va}, [](std::size_t, rhi::CommandBuffer*) {}));
+        host.waitIdle();
+        for (int f = 0; f < kFrames; ++f)
+            for (std::size_t v = 0; v < 2; ++v) {
+                const Got& g = got[static_cast<std::size_t>(f * 2) + v];
+                QCOMPARE(g.n, 1);
+                const bool drawIt = (f % 2 == 0) == (v == 0);
+                const auto c = test::pixelColor(g.img, 32, 48);
+                QVERIFY2(drawIt ? isRed(c) : isBlue(c),
+                         qPrintable(QString("frame %1 view %2: %3").arg(f).arg(v).arg(c.name())));
+            }
+        MVX_VERIFY_NO_VALIDATION_MESSAGES(owner);
+    }
+
+    void aViewThatRepeatsInOneHostFrameOrChangesCommandBufferAdvancesTheSlot()
+    {
+        MVX_CONTEXT_OR_SKIP(owner);
+        auto a = GraphicsContext::adopt(nativeHandles(*owner), test::testLog());
+        QVERIFY(a.ok());
+        GraphicsContext& va = *a.value();
+        HostRig host(va, rhi::nativeDevice(*owner->rhi()));
+        QVERIFY(host.ok());
+        const std::uint64_t base = va.rhi()->frameCount();
+        // the same view twice in one command buffer is two host frames (it would overwrite its own slot data)
+        QVERIFY(host.frames({&va, &va}, [](std::size_t, rhi::CommandBuffer*) {}));
+        QCOMPARE(va.rhi()->frameCount() - base, std::uint64_t(2));
+        // every single-view frame advances, as before
+        for (int i = 0; i < 4; ++i)
+            QVERIFY(host.frame([](rhi::CommandBuffer*) {}));
+        QCOMPARE(va.rhi()->frameCount() - base, std::uint64_t(6));
+        host.waitIdle();
+    }
+
+    void uploadStampsOrderViewsThatShareResources()
+    {
+        MVX_CONTEXT_OR_SKIP(owner);
+        auto a = GraphicsContext::adopt(nativeHandles(*owner), test::testLog());
+        auto b = GraphicsContext::adopt(nativeHandles(*owner), test::testLog());
+        QVERIFY(a.ok() && b.ok());
+        GraphicsContext& va = *a.value();
+        GraphicsContext& vb = *b.value();
+        rhi::Device* dev = va.rhi();
+        HostRig host(va, rhi::nativeDevice(*owner->rhi()));
+        QVERIFY(host.ok());
+
+        QVERIFY(dev->isAvailable({}));   // nothing pending
+        QVERIFY(!dev->recordingStamp().recording);   // outside a frame
+
+        rhi::Device::RecordingStamp hostedStamp;
+        QVERIFY(host.frames({&va, &vb}, [&](std::size_t v, rhi::CommandBuffer*) {
+            if (v == 0) {
+                hostedStamp = dev->recordingStamp();
+                QVERIFY(hostedStamp.recording != 0 && !hostedStamp.synchronous);
+            } else {
+                QVERIFY(dev->isAvailable(hostedStamp));   // later in the same command buffer: recorded before use
+            }
+        }));
+        // the next host frame (another command buffer, submitted afterwards) may use it too
+        QVERIFY(host.frame([&](rhi::CommandBuffer*) { QVERIFY(dev->isAvailable(hostedStamp)); }));
+
+        // an engine-managed offscreen frame runs at once, possibly before the host submits: not usable until retired
+        {
+            auto cb = vb.beginOffscreenFrame();
+            QVERIFY(cb.ok());
+            QVERIFY(!dev->isAvailable(hostedStamp));
+            const auto sync = dev->recordingStamp();
+            QVERIFY(sync.synchronous);
+            QVERIFY(dev->isAvailable(sync));
+            QVERIFY(vb.endOffscreenFrame().ok());
+            QVERIFY(dev->isAvailable(sync));   // completed
+        }
+        host.waitIdle();
+        int frames = 0;
+        for (; frames < 10; ++frames) {
+            auto cb = vb.beginOffscreenFrame();
+            QVERIFY(cb.ok());
+            const bool ok = dev->isAvailable(hostedStamp);
+            QVERIFY(vb.endOffscreenFrame().ok());
+            if (ok)
+                break;
+        }
+        QVERIFY2(frames < 10 && frames >= 1, "the hosted recording never became available to offscreen frames");
+        QVERIFY(host.frame([&](rhi::CommandBuffer*) {
+            QVERIFY(dev->isAvailable(hostedStamp));
+        }));
+        host.waitIdle();
         MVX_VERIFY_NO_VALIDATION_MESSAGES(owner);
     }
 

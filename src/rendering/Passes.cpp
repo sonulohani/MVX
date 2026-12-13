@@ -16,8 +16,11 @@ void OpaquePass::execute(RenderPassContext& ctx)
 
 void TransparentPass::execute(RenderPassContext& ctx)
 {
+    ctx.recordOpaqueDepth();
     auto scope = ctx.beginRenderPass(m_color, m_depth, LoadOp::Load);
-    ctx.drawQueue(categories::Transparent);
+    ctx.drawQueueInterleaved(categories::Transparent);
+    if (ctx.transparencyMode() == TransparencyMode::Sorted)
+        ctx.drawQueueInterleaved(categories::Annotation);
 }
 
 void OitAccumulatePass::execute(RenderPassContext& ctx)
@@ -25,11 +28,12 @@ void OitAccumulatePass::execute(RenderPassContext& ctx)
     OitTargets* oit = ctx.oit();
     if (!oit)
         return;
+    ctx.recordOpaqueDepth();
     rhi::CommandBuffer* cb = ctx.commandBuffer();
     cb->beginPass(oit->renderTarget(), rhi::Color::fromRgbF(0, 0, 0, 0), {1.0f, 0});
     cb->setViewport({0, 0, float(ctx.targetSize().width()), float(ctx.targetSize().height())});
     cb->setScissor({0, 0, ctx.targetSize().width(), ctx.targetSize().height()});
-    ctx.drawQueue(categories::OitTransparent);
+    ctx.drawQueueInterleaved(categories::OitTransparent);
     cb->endPass();
 }
 
@@ -40,16 +44,23 @@ void OitCompositePass::execute(RenderPassContext& ctx)
         return;
     auto scope = ctx.beginRenderPass(m_color, m_depth, LoadOp::Load);
     oit->composite(ctx.commandBuffer(), ctx.target().renderPassDescriptor, ctx.targetSize());
+    ctx.drawQueueInterleaved(categories::Annotation);
 }
 
 void DepthPeelPass::execute(RenderPassContext& ctx)
 {
     PeelTargets* peel = ctx.peel();
-    if (!peel || ctx.queueEmpty(categories::Peeled))
+    if (!peel)
+        return;
+    const bool meshes = !ctx.queueEmpty(categories::Peeled);
+    const bool slabs = !ctx.queueEmpty(categories::Slab);
+    if (!meshes && !slabs && ctx.queueEmpty(categories::Annotation))
         return;
     rhi::CommandBuffer* cb = ctx.commandBuffer();
     const Size size = ctx.targetSize();
-    for (int layer = 0; layer < peel->layers(); ++layer) {
+    const int layers = meshes ? peel->layers() : 0;
+    ctx.recordOpaqueDepth();
+    for (int layer = 0; layer < layers; ++layer) {
         cb->beginPass(peel->renderTarget(layer), rhi::Color::fromRgbF(0, 0, 0, 0), {1.0f, 0});
         cb->setViewport({0, 0, float(size.width()), float(size.height())});
         cb->setScissor({0, 0, size.width(), size.height()});
@@ -59,16 +70,53 @@ void DepthPeelPass::execute(RenderPassContext& ctx)
     }
     ctx.setPeelLayer(-1);
     auto scope = ctx.beginRenderPass(m_color, m_depth, LoadOp::Load);
-    for (int layer = peel->layers() - 1; layer >= 0; --layer)
-        peel->composite(cb, ctx.target().renderPassDescriptor, layer);
+    // Back to front. Slab i lies between layer i-1 (its depth is the near bound) and layer i (the far bound); slab 0
+    // starts at the camera and slab `layers` runs to the opaque depth.
+    TranslucentRange range = ctx.translucentRange();
+    for (int i = layers; i >= 0; --i) {
+        if (slabs) {
+            range.nearDepth = i > 0 ? peel->depthTexture(i - 1) : nullptr;
+            range.farDepth = i < layers ? peel->depthTexture(i) : nullptr;
+            range.last = i == 0;
+            const TranslucentRange saved = ctx.translucentRange();
+            ctx.translucentRange() = range;
+            ctx.drawQueueInterleaved(categories::Slab);
+            ctx.translucentRange() = saved;
+        }
+        if (i > 0)
+            peel->composite(cb, ctx.target().renderPassDescriptor, i - 1);
+    }
+    ctx.drawQueueInterleaved(categories::Annotation);
+}
+
+void addTranslucentPasses(RenderGraph& g, TransparencyMode mode)
+{
+    g.addPass<TransparentPass>(g.viewColor(), g.viewDepth());
+    if (mode == TransparencyMode::WeightedBlended) {
+        g.addPass<OitAccumulatePass>(g.viewDepth());
+        const PassId accumulate = g.lastPassId();
+        g.addPass<OitCompositePass>(g.viewColor(), g.viewDepth());
+        g.addOrderConstraint(accumulate, g.lastPassId());
+    } else if (mode == TransparencyMode::DepthPeeling) {
+        g.addPass<DepthPeelPass>(g.viewColor(), g.viewDepth());
+    }
+}
+
+void addTranslucentPassesForAllModes(RenderGraph& g)
+{
+    g.addPass<TransparentPass>(g.viewColor(), g.viewDepth());
+    g.addPass<OitAccumulatePass>(g.viewDepth());
+    const PassId accumulate = g.lastPassId();
+    g.addPass<OitCompositePass>(g.viewColor(), g.viewDepth());
+    g.addOrderConstraint(accumulate, g.lastPassId());
+    g.addPass<DepthPeelPass>(g.viewColor(), g.viewDepth());
 }
 
 RenderGraph makeDepthPeelingRenderGraph()
 {
     RenderGraph g;
     g.addPass<OpaquePass>(g.viewColor(), g.viewDepth());
-    g.addPass<TransparentPass>(g.viewColor(), g.viewDepth());
-    g.addPass<DepthPeelPass>(g.viewColor(), g.viewDepth());
+    addTranslucentPasses(g, TransparencyMode::DepthPeeling);
     return g;
 }
 
@@ -76,11 +124,7 @@ RenderGraph makeWeightedBlendedRenderGraph()
 {
     RenderGraph g;
     g.addPass<OpaquePass>(g.viewColor(), g.viewDepth());
-    g.addPass<TransparentPass>(g.viewColor(), g.viewDepth());
-    g.addPass<OitAccumulatePass>(g.viewDepth());
-    const PassId accumulate = g.lastPassId();
-    g.addPass<OitCompositePass>(g.viewColor(), g.viewDepth());
-    g.addOrderConstraint(accumulate, g.lastPassId());
+    addTranslucentPasses(g, TransparencyMode::WeightedBlended);
     return g;
 }
 
@@ -88,7 +132,7 @@ RenderGraph makeDefaultRenderGraph()
 {
     RenderGraph g;
     g.addPass<OpaquePass>(g.viewColor(), g.viewDepth());
-    g.addPass<TransparentPass>(g.viewColor(), g.viewDepth());
+    addTranslucentPasses(g, TransparencyMode::Sorted);
     return g;
 }
 

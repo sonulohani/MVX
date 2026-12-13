@@ -18,7 +18,7 @@ flowchart TD
 | Owned | created and destroyed by MVX | `GpuMeshCache` buffers, transient textures, an owned `QRhi` |
 | Borrowed | exists in the host; MVX uses it and must not destroy it | host `QRhi`, host command buffer |
 | Imported | host-created resource used as a render-graph input | the view colour texture handed to `render()` |
-| Shared | one resource used by several views/engines | meshes shared across `RenderView`s via the cache |
+| Shared | one resource used by several views/engines | meshes and volume textures in the device-wide caches (`SharedGpuResources`), see below |
 
 `GraphicsContext::createOwned(config, logger)` builds Model A.
 `GraphicsContext::borrow(QRhi*)` builds Model B: the destructor never deletes the
@@ -60,3 +60,26 @@ stateDiagram-v2
 * Budget: `ResourceConfig::gpuMemoryBudget` is tracked as a *soft estimate*
   (sum of buffer/texture byte sizes created by MVX) and reported through
   diagnostics; hard eviction is Phase 8.
+
+## Sharing GPU resources across views (ADR-0014)
+
+Everything that belongs to a Vulkan device rather than to a view lives in a reference-counted
+`SharedGpuResources`: the `rhi::Device` wrapper, `trackedGpuBytes()` (counted once), and device-wide caches
+(`GpuMeshCache` per mesh provider, the volume texture cache). A `GraphicsContext` is one *view* of it.
+
+| Scenario | How the views get one device |
+|---|---|
+| One engine | nothing changes; the engine's context owns its own `SharedGpuResources` |
+| Several engines, MVX-owned device | `builder.shareResourcesWith(otherEngine)` or `builder.useSharedResources(engine.sharedResources())` (also inherits the mesh provider) |
+| Several engines over a host's `VkDevice` (Qt Quick, ImGui, ...) | automatic: `useExternalContext` / `GraphicsContext::adopt` reuse the `rhi::Device` of the live context over the same `VkDevice` |
+
+* Shared: mesh vertex/index buffers (keyed by handle and revision), volume 3D textures (keyed by provider, handle,
+  downsample limits and revision), the device's pipeline cache and descriptor/pipeline layouts.
+* Per view: render targets, OIT/peel/CSG storage, uniform ring buffers, descriptor sets, pipelines, picking, the
+  transfer-function LUTs and the bricked streaming atlases (camera dependent).
+* Lifetime: caches are held by their users (engines, renderers); the last one to let go frees the GPU memory through the
+  retire lists, and the device (owned: destroyed; adopted: detached) goes with the last context or cache.
+  `Engine::releaseGpuResources()` clears the shared mesh cache for everybody; other views upload lazily again.
+* Upload ordering: the view that needs a resource first records the upload into its frame; the entry is stamped
+  with `rhi::Device::recordingStamp()` and other views use it once `isAvailable(stamp)` (see ADR-0014).
+* Threads: caches are mutex protected; the device is single-threaded, so views sharing it render one after the other.

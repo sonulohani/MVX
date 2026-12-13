@@ -8,6 +8,9 @@
 
 #include <QtTest>
 
+#include <cstring>
+#include <random>
+
 #include <mvx/rendering/RenderScene.hpp>
 #include <mvx/rendering/RenderView.hpp>
 #include <mvx/rendering/SceneExtractor.hpp>
@@ -27,6 +30,58 @@ struct LandmarkItem {
 struct Unrelated {
     int x = 0;
 };
+struct TagComponent {
+    int value = 0;
+};
+struct TagItem {
+    Entity entity;
+    int value = 0;
+    Mat4f world;
+};
+
+template<class T>
+bool bytesEqual(const T& a, const T& b)
+{
+    return std::memcmp(&a, &b, sizeof(T)) == 0;
+}
+bool same(const MeshItem& a, const MeshItem& b)
+{
+    return a.entity == b.entity && a.mesh == b.mesh && bytesEqual(a.worldDouble, b.worldDouble) &&
+           bytesEqual(a.world, b.world) && bytesEqual(a.baseColor, b.baseColor) && a.opacity == b.opacity &&
+           a.ambient == b.ambient && a.diffuse == b.diffuse && a.specular == b.specular && a.shininess == b.shininess &&
+           a.shading == b.shading && a.wireframe == b.wireframe && a.doubleSided == b.doubleSided &&
+           a.depthTest == b.depthTest && a.depthWrite == b.depthWrite && a.priority == b.priority &&
+           a.layerMask == b.layerMask && a.renderer == b.renderer;
+}
+bool same(const LightItem& a, const LightItem& b)
+{
+    return a.entity == b.entity && a.type == b.type && bytesEqual(a.directionToLight, b.directionToLight) &&
+           bytesEqual(a.position, b.position) && bytesEqual(a.color, b.color);
+}
+bool same(const CameraItem& a, const CameraItem& b)
+{
+    return a.entity == b.entity && bytesEqual(a.world, b.world) && a.camera.fovY == b.camera.fovY &&
+           a.camera.nearPlane == b.camera.nearPlane && a.camera.farPlane == b.camera.farPlane;
+}
+bool same(const TagItem& a, const TagItem& b)
+{
+    return a.entity == b.entity && a.value == b.value && bytesEqual(a.world, b.world);
+}
+template<class T>
+bool sameVec(const std::vector<T>& a, const std::vector<T>& b)
+{
+    if (a.size() != b.size())
+        return false;
+    for (std::size_t i = 0; i < a.size(); ++i)
+        if (!same(a[i], b[i]))
+            return false;
+    return true;
+}
+bool sameSnapshot(const SceneRenderData& a, const SceneRenderData& b)
+{
+    return sameVec(a.meshes, b.meshes) && sameVec(a.lights, b.lights) && sameVec(a.cameras, b.cameras) &&
+           sameVec(a.items<TagItem>(), b.items<TagItem>());
+}
 } // namespace
 
 class TstExtraction : public QObject {
@@ -221,6 +276,168 @@ private slots:
         QVERIFY(view.ok());
         const Vec4 p = view.value().projection * Vec4{25, 0, -10, 1};
         QVERIFY(std::abs(p.x / p.w - 1.0) < 1e-9); // half height 25 maps to NDC 1
+    }
+
+    // ---- incremental extraction -------------------------------------------------------------------
+    void incrementalExtractionReusesCleanEntities()
+    {
+        Scene s;
+        std::vector<Entity> ents;
+        for (int i = 0; i < 50; ++i) {
+            const Entity e = s.createEntity("m");
+            s.setLocalTransform(e, Transform::fromTranslation({double(i), 0, 0}));
+            s.addComponent<MeshComponent>(e, MeshHandle{1, 1, 1});
+            ents.push_back(e);
+        }
+        SceneExtractor ex;
+        ExtractionState st;
+        auto snap = ex.extract(s, st, s.commit());
+        QVERIFY(!st.lastStats().incremental);               // first extraction is a full one
+        QCOMPARE(snap->meshes.size(), std::size_t{50});
+
+        s.setLocalTransform(ents[7], Transform::fromTranslation({0, 9, 0}));
+        snap = ex.extract(s, st, s.commit());
+        QVERIFY(st.lastStats().incremental);
+        QCOMPARE(st.lastStats().extractedItems, std::size_t{1});
+        QCOMPARE(st.lastStats().reusedItems, std::size_t{49});
+        for (const MeshItem& m : snap->meshes)
+            if (m.entity == ents[7])
+                QCOMPARE(m.world.m[13], 9.f);
+
+        snap = ex.extract(s, st, s.commit());               // nothing changed
+        QCOMPARE(st.lastStats().extractedItems, std::size_t{0});
+        QVERIFY(sameSnapshot(*snap, *ex.extract(s)));
+    }
+    void incrementalExtractionRedoesDescendantsOfAChangedParent()
+    {
+        Scene s;
+        const Entity parent = s.createEntity("p");
+        const Entity child = s.createEntity("c", parent);
+        const Entity other = s.createEntity("o");
+        for (Entity e : {child, other})
+            s.addComponent<MeshComponent>(e, MeshHandle{1, 1, 1});
+        SceneExtractor ex;
+        ExtractionState st;
+        (void)ex.extract(s, st, s.commit());
+        s.setLocalTransform(parent, Transform::fromTranslation({5, 0, 0}));
+        auto snap = ex.extract(s, st, s.commit());
+        QCOMPARE(st.lastStats().extractedItems, std::size_t{1});   // only the child
+        QCOMPARE(st.lastStats().reusedItems, std::size_t{1});
+        QVERIFY(sameSnapshot(*snap, *ex.extract(s)));
+        s.setVisible(parent, false);                                // hides the child
+        snap = ex.extract(s, st, s.commit());
+        QCOMPARE(snap->meshes.size(), std::size_t{1});
+        QVERIFY(sameSnapshot(*snap, *ex.extract(s)));
+    }
+    void incrementalFallsBackWhenTheChangeChainBreaks()
+    {
+        Scene s;
+        const Entity e = s.createEntity("m");
+        s.addComponent<MeshComponent>(e, MeshHandle{1, 1, 1});
+        SceneExtractor ex;
+        ExtractionState st;
+        (void)ex.extract(s, st, s.commit());
+        s.setLocalTransform(e, Transform::fromTranslation({1, 0, 0}));
+        (void)s.commit();                                           // a foreign commit swallows the change
+        s.setLocalTransform(e, Transform::fromTranslation({2, 0, 0}));
+        const auto snap = ex.extract(s, st, s.commit());
+        QVERIFY(!st.lastStats().incremental);                       // detected: full extraction, still correct
+        QCOMPARE(snap->meshes[0].world.m[12], 2.f);
+    }
+    void incrementalCustomExtractorsReuseAndOptOut()
+    {
+        int calls = 0, alwaysCalls = 0;
+        SceneExtractor ex;
+        ex.registerExtractor<TagComponent, TagItem>([&](const ExtractContext& c, const TagComponent& t) {
+            ++calls;
+            return TagItem{c.entity, t.value, c.worldFloat()};
+        });
+        ex.registerExtractor<LandmarkComponent, LandmarkItem>(
+            [&](const ExtractContext& c, const LandmarkComponent& l) {
+                ++alwaysCalls;
+                return LandmarkItem{c.entity, c.worldFloat(), l.radius};
+            },
+            ExtractMode::EveryExtraction);
+        Scene s;
+        std::vector<Entity> ents;
+        for (int i = 0; i < 10; ++i) {
+            const Entity e = s.createEntity("t");
+            s.addComponent<TagComponent>(e, TagComponent{i});
+            s.addComponent<LandmarkComponent>(e, LandmarkComponent{});
+            ents.push_back(e);
+        }
+        ExtractionState st;
+        (void)ex.extract(s, st, s.commit());
+        QCOMPARE(calls, 10);
+        QCOMPARE(alwaysCalls, 10);
+        s.patchComponent<TagComponent>(ents[3], [](TagComponent& t) { t.value = 99; });
+        const auto snap = ex.extract(s, st, s.commit());
+        QCOMPARE(calls, 11);                 // only the changed entity
+        QCOMPARE(alwaysCalls, 20);           // opted out: every entity again
+        for (const TagItem& t : snap->items<TagItem>())
+            if (t.entity == ents[3])
+                QCOMPARE(t.value, 99);
+    }
+    void incrementalMatchesFullExtractionUnderRandomEdits()
+    {
+        SceneExtractor ex;
+        ex.registerExtractor<TagComponent, TagItem>([](const ExtractContext& c, const TagComponent& t) {
+            return TagItem{c.entity, t.value, c.worldFloat()};
+        });
+        // Like CSG: a whole-scene extractor that edits the built-in items afterwards.
+        ex.registerSceneExtractor([](const Scene& scene, SceneRenderData& out) {
+            std::erase_if(out.meshes, [&](const MeshItem& m) {
+                const auto* t = scene.tryGetComponent<TagComponent>(m.entity);
+                return t && t->value % 2 == 1;
+            });
+        });
+        for (unsigned seed = 1; seed <= 8; ++seed) {
+            std::mt19937 rng(seed);
+            auto rnd = [&](int n) { return int(rng() % unsigned(n)); };
+            Scene s;
+            std::vector<Entity> live;
+            live.push_back(s.createEntity("e0"));
+            ExtractionState st;
+            for (int step = 0; step < 250; ++step) {
+                const int ops = 1 + rnd(4);
+                for (int o = 0; o < ops; ++o) {
+                    const Entity e = live[std::size_t(rnd(int(live.size())))];
+                    switch (rnd(12)) {
+                    case 0: case 1: live.push_back(s.createEntity("n", rnd(2) ? e : Entity{})); break;
+                    case 2: s.setLocalTransform(e, Transform::fromTranslation({double(rnd(50)), double(rnd(50)), 0})); break;
+                    case 3: s.setVisible(e, rnd(3) != 0); break;
+                    case 4: s.addComponent<MeshComponent>(e, MeshHandle{std::uint32_t(1 + rnd(3)), 1, 1}); break;
+                    case 5: s.removeComponent<MeshComponent>(e); break;
+                    case 6: s.addComponent<TagComponent>(e, TagComponent{rnd(1000)}); break;
+                    case 7: s.removeComponent<TagComponent>(e); break;
+                    case 8: {
+                        MaterialComponent m;
+                        m.opacity = float(rnd(10)) / 10.f;
+                        s.addComponent<MaterialComponent>(e, m);
+                        break;
+                    }
+                    case 9: s.addComponent<LightComponent>(e, LightComponent{}); break;
+                    case 10: s.addComponent<CameraComponent>(e, CameraComponent{}); break;
+                    case 11: {
+                        if (live.size() > 3 && e != s.root()) {
+                            const Entity other = live[std::size_t(rnd(int(live.size())))];
+                            if (rnd(2)) {
+                                (void)s.setParent(e, other);   // may be refused (cycle): that is fine
+                            } else if (s.destroyEntity(e).ok()) {
+                                std::erase_if(live, [&](Entity x) { return !s.isValid(x); });
+                            }
+                        }
+                        break;
+                    }
+                    }
+                }
+                if (rnd(4) != 0 || step % 7 == 0) {   // sometimes let several windows of edits accumulate
+                    const auto inc = ex.extract(s, st, s.commit());
+                    const auto full = ex.extract(s);
+                    QVERIFY2(sameSnapshot(*inc, *full), qPrintable(QString("seed %1 step %2").arg(seed).arg(step)));
+                }
+            }
+        }
     }
 };
 

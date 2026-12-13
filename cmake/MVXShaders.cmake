@@ -42,6 +42,9 @@ function(mvx_add_shaders target)
         list(APPEND define_args "-D${d}")
     endforeach()
 
+    # Shared GLSL snippets (#include "x.glsl", GL_GOOGLE_include_directive) next to the shaders are dependencies.
+    file(GLOB include_files CONFIGURE_DEPENDS "${ARG_BASE}/*.glsl")
+
     set(spv_files "")
     set(names "")
     foreach(f IN LISTS ARG_FILES)
@@ -56,7 +59,7 @@ function(mvx_add_shaders target)
             OUTPUT "${spv}"
             COMMAND ${CMAKE_COMMAND} -E make_directory "${out_dir}"
             COMMAND "${MVX_GLSLC}" --target-env=vulkan1.0 -O ${define_args} "${abs}" -o "${spv}"
-            DEPENDS "${abs}"
+            DEPENDS "${abs}" ${include_files}
             COMMENT "glslc ${name}"
             VERBATIM)
         list(APPEND spv_files "${spv}")

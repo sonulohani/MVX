@@ -13,14 +13,14 @@ work lands.
 | 5 | Advanced mesh rendering: lighting variants, wireframe, MSAA resolve, layers, clipping, GPU picking, weighted-blended OIT | done (see [mesh_rendering.md](mesh_rendering.md)) |
 | 6 | Medical: `Imaging`, `Volume` (3D textures, ray marching, transfer functions, window/level), MPR, GPU slicing, landmarks, measurements, LPS/RAS utilities | done (see [medical_imaging_and_volume.md](medical_imaging_and_volume.md)); DICOM/NIfTI loaders and a Qt Quick wrapper are not included; bricked volume streaming is in [volume_streaming.md](volume_streaming.md) |
 | 7 | Depth peeling, synchronized MPR views, line overlays, large-volume downsampling | done (see [depth_peeling_and_mpr_views.md](depth_peeling_and_mpr_views.md)); A-buffer and a Qt Quick volume wrapper are not included |
-| 7b | GPU CSG preview (`MVX::Csg`): cut/paint of a base by up to 15 tools per base, per-pixel fragment storage, Qt Quick `CSGVisualizer` | done (see [gpu_csg.md](gpu_csg.md)); no CSG picking, no scene-wide OIT |
-| 8 | Profiling hooks, budgets and eviction, pipeline cache, pooling, incremental sync, async uploads, benchmarks, packaging, API freeze | planned |
+| 7b | GPU CSG preview (`MVX::Csg`): cut/paint of a base by up to 15 tools per base, per-pixel fragment storage, Qt Quick `CSGVisualizer` | done (see [gpu_csg.md](gpu_csg.md)); CSG picking and surface coordinates done; no scene-wide OIT |
+| 8 | Profiling hooks, budgets and eviction, pipeline cache, pooling, async uploads, benchmarks, packaging, API freeze | planned |
 
 ## Known simplifications done (honest list)
 
-* `SceneExtractor` re-extracts the whole scene when the scene version changed
-  (the change set exists and is exposed; consuming it for incremental extraction
-  is Phase 8).
+* `SceneExtractor` extracts incrementally (see ADR-0004): the engine feeds it the scene's change
+  set and only changed entities and their subtrees are redone. Whole-scene extractors (CSG) still run
+  on every extraction.
 * MSAA and weighted blended OIT are mutually exclusive (OIT falls back to sorted blending on a multisampled target). Picking is mesh-only and not available inside host frames.
 * Built in: `OpaquePass`, `TransparentPass` (alpha-blended meshes, back to front)
   and `MeshRenderer`. No volume or compute pass is provided yet (the

@@ -10,6 +10,8 @@
 
 #include <mvx/rendering/RenderPassContext.hpp>
 
+#include "PickDispatch.hpp"
+
 namespace mvx {
 
 namespace {
@@ -25,8 +27,7 @@ Mat4 toMat4(const Mat4f& q)
 Engine::~Engine()
 {
     if (m_graphics) {
-        if (m_meshCache)
-            m_meshCache->releaseAll();
+        // The mesh cache may be shared with other engines: dropping our reference frees it with the last user.
         if (!m_gpuReleased)
             m_renderers.releaseAll(*m_graphics);
     }
@@ -50,7 +51,10 @@ std::shared_ptr<const SceneRenderData> Engine::extract(Scene& scene)
     scene.updateTransforms();
     if (m_cachedSnapshot && m_cachedSceneId == scene.id() && m_cachedSceneVersion == scene.version())
         return m_cachedSnapshot;
-    m_cachedSnapshot = m_extractor.extract(scene);
+    // The engine owns the scene's change tracking: commit() hands over what changed since the previous
+    // extraction, so only those entities are redone (a foreign commit() just causes one full extraction).
+    const SceneChangeSet changes = scene.commit();
+    m_cachedSnapshot = m_extractor.extract(scene, m_extractState, changes);
     m_cachedSceneId = scene.id();
     m_cachedSceneVersion = scene.version();
     return m_cachedSnapshot;
@@ -171,10 +175,17 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
 
     OitTargets* oit = oitFor(target);
     PeelTargets* peel = peelFor(target);
+    const TransparencyMode mode = oit    ? TransparencyMode::WeightedBlended
+                                  : peel ? TransparencyMode::DepthPeeling
+                                         : TransparencyMode::Sorted;   // what the target and device allow
+    if (!m_opaqueDepth)
+        m_opaqueDepth = std::make_unique<OpaqueDepth>(*m_graphics);
+    m_opaqueDepth->beginFrame();
 
     FrameStats stats;
     stats.graphRecompiled = std::exchange(m_graphJustCompiled, false);
     const std::uint64_t uploadsBefore = m_meshCache->uploadCount();
+    const std::uint64_t deferredBefore = m_meshCache->deferredCount();
     const std::uint64_t frameIndex = m_frameIndex++;
     const FrameInfo frame{frameIndex, options.timeSeconds, options.viewIndex};
 
@@ -187,6 +198,8 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
     FramePrepareContext prep(*m_graphics, updates, view, *m_meshCache, target.renderPassDescriptor, m_queues,
                              frameIndex, m_log, stats, target.sampleCount,
                              oit ? oit->renderPassDescriptor() : nullptr, peel);
+    prep.setTransparencyMode(mode);
+    prep.setOpaqueDepth(m_opaqueDepth.get(), target.size, target.depth);
     for (std::uint32_t index : m_renderers.drawOrder()) {
         prep.setCurrentRenderer(index);
         m_renderers.at(index)->prepare(m_renderScene, prep);
@@ -198,7 +211,11 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
                                   m_compiled->viewColor(), m_compiled->viewDepth());
     passContext.setOit(oit);
     passContext.setPeel(peel);
+    passContext.setOpaqueDepth(m_opaqueDepth.get());
+    passContext.setTransparencyMode(mode);
     executeRenderGraph(*m_compiled, passContext);
+    for (std::uint32_t index : m_renderers.drawOrder())
+        m_renderers.at(index)->finishFrame(cb);
 
     if (target.sampleCount > 1) {
         // Resolve the multisampled image into the single-sampled colour texture.
@@ -219,6 +236,8 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
     }
 
     stats.meshUploads = static_cast<std::uint32_t>(m_meshCache->uploadCount() - uploadsBefore);
+    if (m_meshCache->deferredCount() != deferredBefore)
+        stats.redrawRequested = true;   // a mesh uploaded by another view is not usable in this frame yet
     stats.cpuMilliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return stats;
 }
@@ -258,8 +277,8 @@ Result<std::optional<PickHit>> Engine::pickPoint(std::shared_ptr<const SceneRend
     m_meshCache->beginFrame(m_frameIndex);
     std::optional<PickHit> hit;
     bool completed = false;
-    auto recorded = m_picker.record(*m_meshCache, *snapshot, view.value(), options.pixel, cb.value(),
-                                    [&](std::optional<PickHit> h) {
+    auto recorded = recordPick(m_picker, m_renderers, *m_graphics, *m_meshCache, *snapshot, view.value(), options.pixel,
+                               cb.value(), [&](std::optional<PickHit> h) {
                                         hit = h;
                                         completed = true;
                                     });
@@ -296,7 +315,8 @@ Result<void> Engine::pickHosted(std::shared_ptr<const SceneRenderData> snapshot,
         return view.error();
     m_meshCache->beginFrame(m_frameIndex);
     // The snapshot only has to outlive the recording: the picker copies the entities it needs.
-    return m_picker.record(*m_meshCache, *snapshot, view.value(), options.pixel, commandBuffer, std::move(done));
+    return recordPick(m_picker, m_renderers, *m_graphics, *m_meshCache, *snapshot, view.value(), options.pixel,
+                      commandBuffer, std::move(done));
 }
 
 void Engine::releaseGpuResources()
@@ -305,6 +325,7 @@ void Engine::releaseGpuResources()
         return;
     m_picker.release();
     m_oit.reset();
+    m_opaqueDepth.reset();
     m_meshCache->releaseAll();
     m_renderers.releaseAll(*m_graphics);
     m_gpuReleased = true;

@@ -7,7 +7,9 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <type_traits>
 #include <vector>
@@ -21,6 +23,8 @@
 #include <mvx/graphics/OffscreenTarget.hpp>
 #include <mvx/rendering/Export.hpp>
 #include <mvx/rendering/GpuMeshCache.hpp>
+#include <mvx/rendering/OpaqueDepth.hpp>
+#include <mvx/rendering/PickTypes.hpp>
 #include <mvx/rendering/RenderQueue.hpp>
 #include <mvx/rendering/RenderScene.hpp>
 #include <mvx/rendering/RenderView.hpp>
@@ -97,6 +101,50 @@ public:
     [[nodiscard]] PeelTargets* peelTargets() const noexcept { return m_peel; }
     /// MSAA sample count pipelines must use (rhi::GraphicsPipeline::setSampleCount).
     [[nodiscard]] int sampleCount() const noexcept { return m_sampleCount; }
+
+    // ---- unified transparency (docs/unified_transparency.md) ----------------------------------------------
+    /// The mode in effect this frame: EngineConfig::rendering.transparency, or Sorted when the target or device
+    /// cannot support the requested one (the engine logs that once).
+    [[nodiscard]] TransparencyMode transparencyMode() const noexcept { return m_mode; }
+    /// Render pass descriptor for the pipelines of a *depth-bounded translucent contributor* (a renderer that
+    /// integrates its own colour along each pixel, like a volume or the CSG result): the OIT targets' descriptor
+    /// (two colour outputs, MVX_OIT shader variant) when transparencyMode() is WeightedBlended, otherwise the view's.
+    /// The fragment shader outputs premultiplied colour; blend with One / OneMinusSrcAlpha (OIT: accumulate and
+    /// coverage blends as MeshRenderer sets them up).
+    [[nodiscard]] rhi::RenderPassDescriptor* translucentRenderPassDescriptor() const noexcept
+    {
+        return m_mode == TransparencyMode::WeightedBlended && m_oitRp ? m_oitRp : m_rp;
+    }
+    /// Submits a depth-bounded translucent contributor. `sortKey` (sortkey::transparent) orders it against other
+    /// objects in Sorted mode; the other modes ignore it. The entry reaches IRenderer::render() in the queue the
+    /// mode draws, and RenderContext::translucentRange() describes the depth interval to draw.
+    void submitTranslucent(std::uint64_t sortKey, std::uint32_t payload)
+    {
+        submit(m_mode == TransparencyMode::WeightedBlended ? categories::OitTransparent
+               : m_mode == TransparencyMode::DepthPeeling  ? categories::Slab
+                                                           : categories::Transparent,
+               sortKey, payload);
+    }
+    /// Sampleable single-sampled copy of the opaque scene depth (R32F, raw depth-buffer values; 1.0 = nothing),
+    /// valid while translucent queues are drawn. Requesting it makes the engine record the copy this frame. When the
+    /// target exposes no depth texture a 1.0-filled texture is returned and opaqueDepthAvailable() is false.
+    [[nodiscard]] rhi::Texture* opaqueDepthTexture()
+    {
+        if (!m_opaqueDepth)
+            return nullptr;
+        rhi::Texture* t = m_opaqueDepth->request(m_targetSize, m_targetDepth, m_sampleCount);
+        m_depthAvailable = t != nullptr;
+        return t ? t : m_opaqueDepth->fallback();
+    }
+    [[nodiscard]] bool opaqueDepthAvailable() const noexcept { return m_depthAvailable; }
+    /// Engine use.
+    void setTransparencyMode(TransparencyMode mode) noexcept { m_mode = mode; }
+    void setOpaqueDepth(OpaqueDepth* depth, Size size, rhi::Texture* targetDepth) noexcept
+    {
+        m_opaqueDepth = depth;
+        m_targetSize = size;
+        m_targetDepth = targetDepth;
+    }
     [[nodiscard]] std::uint64_t frameIndex() const noexcept { return m_frameIndex; }
     [[nodiscard]] const Log& log() const noexcept { return m_log; }
 
@@ -125,6 +173,23 @@ private:
     int m_sampleCount = 1;
     rhi::RenderPassDescriptor* m_oitRp = nullptr;
     PeelTargets* m_peel = nullptr;
+    TransparencyMode m_mode = TransparencyMode::Sorted;
+    OpaqueDepth* m_opaqueDepth = nullptr;
+    Size m_targetSize;
+    rhi::Texture* m_targetDepth = nullptr;
+    bool m_depthAvailable = false;
+};
+
+/// The depth interval a depth-bounded translucent contributor draws (RenderContext::translucentRange()).
+/// Depths are depth-buffer values (gl_FragCoord.z); a sample at depth d belongs to the interval when
+/// nearDepth < d < min(farDepth, opaque depth).
+struct TranslucentRange {
+    rhi::Texture* opaqueDepth = nullptr; ///< R32F copy of the opaque depth; always set while translucent queues draw
+    rhi::Texture* nearDepth = nullptr;   ///< exclusive lower bound (D32F, per pixel), nullptr = none
+    rhi::Texture* farDepth = nullptr;    ///< exclusive upper bound (D32F, per pixel), nullptr = none
+    /// True for the last draw of this renderer's entry in this frame's translucent stage (Sorted and OIT: always
+    /// true; DepthPeeling: the nearest slab). For per-frame bookkeeping that must run once, after all draws.
+    bool last = true;
 };
 
 /// Passed to IRenderer::render(); valid only inside a render pass.
@@ -143,6 +208,9 @@ public:
     /// nullptr and -1.
     [[nodiscard]] PeelTargets* peel() const noexcept { return m_peel; }
     [[nodiscard]] int peelLayer() const noexcept { return m_peelLayer; }
+    /// While drawing entries submitted with FramePrepareContext::submitTranslucent(): the depth interval to draw.
+    [[nodiscard]] const TranslucentRange& translucentRange() const noexcept { return m_range; }
+    void setTranslucentRange(const TranslucentRange& range) noexcept { m_range = range; }
     /// Renderers report draws so FrameStats stays accurate.
     void countDraw(std::uint32_t n = 1) const noexcept { m_stats.drawCalls += n; }
 
@@ -154,7 +222,21 @@ private:
     FrameStats& m_stats;
     PeelTargets* m_peel;
     int m_peelLayer;
+    TranslucentRange m_range;
 };
+
+/// Passed to IRenderer::pick(). `view` describes the full viewport `pixel` refers to (origin top-left).
+struct RendererPickRequest {
+    GraphicsContext& graphics;
+    GpuMeshCache& meshes;
+    const SceneRenderData& snapshot;
+    const RenderView& view;
+    Point pixel;
+    rhi::CommandBuffer* commandBuffer;   ///< outside any render pass; record the pick and its readback here
+};
+
+/// Receives a renderer's pick answer: its nearest visible hit at the pixel, or nullopt.
+using RendererPickCallback = std::function<void(std::optional<PickHit>)>;
 
 /// Draws a kind of data. Only `render` is mandatory.
 ///
@@ -171,6 +253,15 @@ public:
     /// Record draw commands for this renderer's slice of the queue.
     virtual void render(RenderContext& context, const RenderQueue& queue) = 0;
     virtual void releaseResources(GraphicsContext&) {}
+    /// Called once per rendered frame after every pass has been recorded, outside any render pass (schedule
+    /// readbacks, recycle per-frame state).
+    virtual void finishFrame(rhi::CommandBuffer* /*commandBuffer*/) {}
+    /// GPU picking hook for data that is not an ordinary mesh (CSG results, ...). Called by Engine::pick* for
+    /// every registered renderer. Return true after recording a pick into `request.commandBuffer`: `done` must then
+    /// run exactly once (usually when the readback completes) with the renderer's nearest visible hit or nullopt;
+    /// the engine keeps the hit nearest to the camera among all renderers and the mesh picker. Return false
+    /// (the default) when the renderer has nothing to pick; `done` is then never called.
+    [[nodiscard]] virtual bool pick(const RendererPickRequest&, RendererPickCallback /*done*/) { return false; }
 };
 
 /// Everything a renderer constructor may want to be injected with.

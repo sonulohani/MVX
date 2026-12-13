@@ -9,8 +9,10 @@ mvx_add_module(Rendering
         Passes.cpp
         MeshRenderer.cpp
         MeshPicker.cpp
+        PickCoordinates.cpp
         OitTargets.cpp
         PeelTargets.cpp
+        OpaqueDepth.cpp
     PUBLIC_LINK MVX::Scene MVX::Geometry MVX::Graphics)
 
 # Built-in shaders: GLSL -> SPIR-V (glslc), embedded in the library and registered by name
@@ -18,7 +20,8 @@ mvx_add_module(Rendering
 set(_sh "${PROJECT_SOURCE_DIR}/shaders/mesh")
 mvx_add_shaders(mvx_rendering ID rendering
     BASE "${_sh}"
-    FILES mesh.vert mesh.frag pick.vert pick.frag oit_composite.vert oit_composite.frag peel_composite.frag)
+    FILES mesh.vert mesh.frag pick.vert pick.frag oit_composite.vert oit_composite.frag peel_composite.frag
+          depth_copy.frag depth_copy_ms.frag)
 
 # The same fragment shader compiled for the weighted blended OIT targets ...
 mvx_add_shaders(mvx_rendering ID rendering_oit

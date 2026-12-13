@@ -18,8 +18,9 @@ namespace mvx {
 /// Ray-marching renderer for VolumeItems: DVR, MIP and single-plane slices (MPR).
 ///
 /// Draws the volume's bounding box and marches the view ray through a 3D texture in
-/// the fragment shader. Items go to categories::Transparent (sorted back to front
-/// with translucent meshes), depth-tested against the opaque pass, premultiplied.
+/// the fragment shader. Items are ranged translucent contributors (FramePrepareContext::submitTranslucent):
+/// the ray stops at the opaque scene depth and interleaves with translucent meshes according to the
+/// engine's TransparencyMode (docs/unified_transparency.md).
 ///
 /// Usage:
 ///   builder.addExtractor<VolumeComponent, VolumeItem>(volumeExtractor())
@@ -28,9 +29,8 @@ namespace mvx {
 /// Large volumes are downsampled to fit the device and configured limits (see setMaxTextureDimension);
 /// to keep full resolution of volumes that do not fit, use StreamingVolumeRenderer (bricked streaming).
 ///
-/// Limitations: opaque geometry inside the volume does not occlude samples behind
-/// it (only the box faces are depth-tested); with the camera inside the box the
-/// depth test is off. Needs a single-sampled or multisampled colour target alike.
+/// The camera may be inside the volume. Under TransparencyMode::Sorted a volume is one object, so a translucent
+/// mesh inside it is drawn wholly over or under it. Single-sampled and multisampled colour targets both work.
 class MVX_VOLUME_EXPORT VolumeRenderer final : public IRenderer {
 public:
     static constexpr RendererId kId = RendererId::fromName("mvx.volume");

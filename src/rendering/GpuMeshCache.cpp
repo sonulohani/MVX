@@ -6,14 +6,37 @@
 
 #include <mvx/rendering/GpuMeshCache.hpp>
 
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
 namespace mvx {
 
 GpuMeshCache::GpuMeshCache(GraphicsContext& graphics, std::shared_ptr<IMeshProvider> provider, Log log)
-    : m_graphics(graphics), m_provider(std::move(provider)), m_log(log.withCategory("mesh-cache"))
+    : m_shared(graphics.sharedResources()), m_device(graphics.rhi()), m_provider(std::move(provider)),
+      m_log(log.withCategory("mesh-cache"))
 {
+}
+
+std::size_t GpuMeshCache::residentCount() const noexcept
+{
+    std::lock_guard lock(m_mutex);
+    return m_meshes.size();
+}
+std::uint64_t GpuMeshCache::residentBytes() const noexcept
+{
+    std::lock_guard lock(m_mutex);
+    return m_bytes;
+}
+std::uint64_t GpuMeshCache::uploadCount() const noexcept
+{
+    std::lock_guard lock(m_mutex);
+    return m_uploads;
+}
+std::uint64_t GpuMeshCache::deferredCount() const noexcept
+{
+    std::lock_guard lock(m_mutex);
+    return m_deferred;
 }
 
 GpuMeshCache::~GpuMeshCache() { releaseAll(); }
@@ -21,13 +44,14 @@ GpuMeshCache::~GpuMeshCache() { releaseAll(); }
 void GpuMeshCache::release(GpuMesh& mesh)
 {
     m_bytes -= static_cast<std::uint64_t>(mesh.bytes);
-    m_graphics.trackAllocation(-mesh.bytes);
+    m_shared->trackAllocation(-mesh.bytes);
     mesh.vertexBuffer.reset(); // deleteLater: safe with in-flight frames
     mesh.indexBuffer.reset();
 }
 
 void GpuMeshCache::releaseAll()
 {
+    std::lock_guard lock(m_mutex);
     for (auto& [h, m] : m_meshes)
         release(m);
     m_meshes.clear();
@@ -35,7 +59,8 @@ void GpuMeshCache::releaseAll()
 
 void GpuMeshCache::beginFrame(std::uint64_t frameIndex)
 {
-    m_frame = frameIndex;
+    std::lock_guard lock(m_mutex);
+    m_frame = std::max(m_frame, frameIndex);
     for (auto it = m_meshes.begin(); it != m_meshes.end();) {
         if (m_frame > it->second.lastUsedFrame + m_evictionAge) {
             release(it->second);
@@ -50,6 +75,7 @@ const GpuMesh* GpuMeshCache::acquire(MeshHandle handle, rhi::ResourceUpdateBatch
 {
     if (!m_provider || !handle.isValid())
         return nullptr;
+    std::lock_guard lock(m_mutex);
     const std::uint64_t revision = m_provider->revision(handle);
     auto it = m_meshes.find(handle);
     if (revision == 0) { // unknown or removed
@@ -61,6 +87,10 @@ const GpuMesh* GpuMeshCache::acquire(MeshHandle handle, rhi::ResourceUpdateBatch
     }
     if (it != m_meshes.end() && it->second.revision == revision) {
         it->second.lastUsedFrame = m_frame;
+        if (!m_device->isAvailable(it->second.uploadStamp)) { // uploaded in a frame that is not ordered before this one
+            ++m_deferred;
+            return nullptr;
+        }
         return &it->second;
     }
 
@@ -85,7 +115,7 @@ const GpuMesh* GpuMeshCache::acquire(MeshHandle handle, rhi::ResourceUpdateBatch
     const auto vbytes = static_cast<std::uint32_t>(vertices.size() * sizeof(float));
     const auto ibytes = static_cast<std::uint32_t>(cpu->indices.size() * sizeof(std::uint32_t));
 
-    rhi::Device* rhi = m_graphics.rhi();
+    rhi::Device* rhi = m_device;
     auto vb = adopt(rhi->newBuffer(rhi::Buffer::Immutable, rhi::Buffer::VertexBuffer, vbytes));
     auto ib = adopt(rhi->newBuffer(rhi::Buffer::Immutable, rhi::Buffer::IndexBuffer, ibytes));
     if (!vb->create() || !ib->create()) {
@@ -107,8 +137,9 @@ const GpuMesh* GpuMeshCache::acquire(MeshHandle handle, rhi::ResourceUpdateBatch
     gm.revision = revision;
     gm.lastUsedFrame = m_frame;
     gm.bytes = static_cast<std::int64_t>(vbytes) + ibytes;
+    gm.uploadStamp = m_device->recordingStamp();
     m_bytes += static_cast<std::uint64_t>(gm.bytes);
-    m_graphics.trackAllocation(gm.bytes);
+    m_shared->trackAllocation(gm.bytes);
     return &m_meshes.emplace(handle, std::move(gm)).first->second;
 }
 

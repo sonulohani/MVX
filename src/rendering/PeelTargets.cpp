@@ -35,6 +35,7 @@ Result<std::unique_ptr<PeelTargets>> PeelTargets::create(GraphicsContext& gfx, S
     t->m_opaqueDepth = opaqueDepth;
     t->m_vs = vs.value();
     t->m_fs = fs.value();
+    t->m_depth.resize(static_cast<std::size_t>(layers));
     for (auto& d : t->m_depth) {
         d = adopt(rhi->newTexture(rhi::Texture::D32F, size, 1, rhi::Texture::RenderTarget));
         if (!d->create())
@@ -52,7 +53,7 @@ Result<std::unique_ptr<PeelTargets>> PeelTargets::create(GraphicsContext& gfx, S
         if (!l.color->create())
             return makeError(ErrorCode::ResourceCreationFailed, "peel layer creation failed");
         rhi::TextureRenderTargetDescription desc{rhi::ColorAttachment(l.color.get())};
-        desc.setDepthTexture(t->m_depth[i & 1].get());
+        desc.setDepthTexture(t->m_depth[static_cast<std::size_t>(i)].get());
         l.rt = adopt(rhi->newTextureRenderTarget(desc));
         if (i == 0) {
             t->m_rpDesc = adopt(l.rt->newCompatibleRenderPassDescriptor());

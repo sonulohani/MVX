@@ -11,11 +11,13 @@
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <string_view>
 #include <unordered_map>
 
 #include <mvx/graphics/ShaderLoader.hpp>
 #include "ShaderRegistration.hpp"
+#include "SlabSupport.hpp"
 
 namespace mvx {
 
@@ -25,6 +27,7 @@ struct StreamUbo {
     float viewProj[16];
     float texToWorld[16];
     float gradToWorld[16];
+    float ndcToTex[16];
     float eyeTex[4];
     float lightDir[4];
     float encoding[4];
@@ -32,6 +35,7 @@ struct StreamUbo {
     float extentMm[4];
     float invDims[4];
     float plane[4];
+    float viewport[4];
     float dims0[4];
     float cellSize[4];
     float atlasInfo[4];
@@ -55,14 +59,17 @@ struct GpuStreamed {
 struct DrawSlot {
     RhiPtr<rhi::Texture> lut;
     std::size_t lutHash = 0;
-    RhiPtr<rhi::ShaderResourceBindings> srb;
+    /// Bindings per depth interval (the brick cache, LUT and uniforms are the same in all of them).
+    std::map<SlabBindingKey, RhiPtr<rhi::ShaderResourceBindings>> srbs;
+    const rhi::Texture* boundAtlas = nullptr;
+    const rhi::Texture* boundPages = nullptr;
     std::uint64_t boundSerial = 0;
     const rhi::Buffer* boundUbo = nullptr;
     const rhi::Texture* boundLut = nullptr;
 };
 
 struct PipelineKey {
-    bool depthTest;
+    bool oit;
     int samples;
     rhi::RenderPassDescriptor* rp;
     friend bool operator==(const PipelineKey&, const PipelineKey&) = default;
@@ -70,7 +77,7 @@ struct PipelineKey {
 struct PipelineKeyHash {
     std::size_t operator()(const PipelineKey& k) const noexcept
     {
-        return std::hash<const void*>{}(k.rp) * 31 + static_cast<std::size_t>(k.samples) * 7 + (k.depthTest ? 1 : 0);
+        return std::hash<const void*>{}(k.rp) * 31 + static_cast<std::size_t>(k.samples) * 7 + (k.oit ? 1 : 0);
     }
 };
 
@@ -107,9 +114,10 @@ std::uint64_t mix(std::uint64_t h, std::uint64_t v)
 struct StreamingVolumeRenderer::Impl {
     std::shared_ptr<IBrickedVolumeProvider> provider;
     std::shared_ptr<StreamingControl> control;
-    rhi::Shader vs, fs;
+    rhi::Shader vs, fs, fsOit;
     RhiPtr<rhi::Buffer> ubo;
-    RhiPtr<rhi::Sampler> linear, nearest;
+    SlabFlags flags;
+    RhiPtr<rhi::Sampler> linear, nearest, depthSampler;
     std::uint32_t stride = 0;
     std::uint32_t capacity = 0;
     std::unordered_map<BrickedVolumeHandle, GpuStreamed> volumes;
@@ -228,21 +236,41 @@ struct StreamingVolumeRenderer::Impl {
             s.lut->create();
             s.lutHash = 0;
         }
-        if (!s.srb)
-            s.srb = adopt(rhi->newShaderResourceBindings());
-        if (s.boundSerial != v.serial || s.boundLut != s.lut.get() || s.boundUbo != ubo.get()) {
-            const auto frag = rhi::ShaderResourceBinding::FragmentStage;
-            s.srb->setBindings({rhi::ShaderResourceBinding::uniformBufferWithDynamicOffset(
-                                    0, rhi::ShaderResourceBinding::VertexStage | frag, ubo.get(), sizeof(StreamUbo)),
-                                rhi::ShaderResourceBinding::sampledTexture(1, frag, v.atlas.get(), linear.get()),
-                                rhi::ShaderResourceBinding::sampledTexture(2, frag, s.lut.get(), linear.get()),
-                                rhi::ShaderResourceBinding::sampledTexture(3, frag, v.pageTable.get(), nearest.get())});
-            s.srb->create();
+        if (s.boundSerial != v.serial || s.boundLut != s.lut.get() || s.boundUbo != ubo.get() ||
+            s.boundAtlas != v.atlas.get() || s.boundPages != v.pageTable.get()) {
+            s.srbs.clear();
             s.boundSerial = v.serial;
             s.boundLut = s.lut.get();
             s.boundUbo = ubo.get();
+            s.boundAtlas = v.atlas.get();
+            s.boundPages = v.pageTable.get();
         }
         return s;
+    }
+
+    /// Bindings of a draw slot for the depth interval `range`; created on first use.
+    rhi::ShaderResourceBindings* srbFor(rhi::Device* rhi, DrawSlot& s, const TranslucentRange& range)
+    {
+        const SlabBindingKey key = slabKey(range, flags);
+        if (auto it = s.srbs.find(key); it != s.srbs.end())
+            return it->second.get();
+        const auto vert = rhi::ShaderResourceBinding::VertexStage;
+        const auto frag = rhi::ShaderResourceBinding::FragmentStage;
+        auto srb = adopt(rhi->newShaderResourceBindings());
+        srb->setBindings(
+            {rhi::ShaderResourceBinding::uniformBufferWithDynamicOffset(0, vert | frag, ubo.get(), sizeof(StreamUbo)),
+             rhi::ShaderResourceBinding::sampledTexture(1, frag, const_cast<rhi::Texture*>(s.boundAtlas), linear.get()),
+             rhi::ShaderResourceBinding::sampledTexture(2, frag, const_cast<rhi::Texture*>(s.boundLut), linear.get()),
+             rhi::ShaderResourceBinding::sampledTexture(3, frag, const_cast<rhi::Texture*>(s.boundPages), nearest.get()),
+             rhi::ShaderResourceBinding::sampledTexture(8, frag, const_cast<rhi::Texture*>(key.opaque), depthSampler.get()),
+             rhi::ShaderResourceBinding::sampledTexture(9, frag, const_cast<rhi::Texture*>(key.nearDepth), depthSampler.get()),
+             rhi::ShaderResourceBinding::sampledTexture(10, frag, const_cast<rhi::Texture*>(key.farDepth), depthSampler.get()),
+             rhi::ShaderResourceBinding::uniformBuffer(11, frag, const_cast<rhi::Buffer*>(key.flags))});
+        if (!srb->create())
+            return nullptr;
+        if (s.srbs.size() > 64)
+            s.srbs.clear();   // entries of recreated depth textures are never hit again
+        return s.srbs.emplace(key, std::move(srb)).first->second.get();
     }
 
     rhi::GraphicsPipeline* pipelineFor(GraphicsContext& gfx, const PipelineKey& key, rhi::ShaderResourceBindings* srb)
@@ -250,19 +278,30 @@ struct StreamingVolumeRenderer::Impl {
         if (auto it = pipelines.find(key); it != pipelines.end())
             return it->second.get();
         auto p = adopt(gfx.rhi()->newGraphicsPipeline());
-        p->setShaderStages({{rhi::ShaderStage::Vertex, vs}, {rhi::ShaderStage::Fragment, fs}});
+        p->setShaderStages({{rhi::ShaderStage::Vertex, vs}, {rhi::ShaderStage::Fragment, key.oit ? fsOit : fs}});
         p->setVertexInputLayout({});
         p->setSampleCount(key.samples);
         p->setTopology(rhi::GraphicsPipeline::Triangles);
-        p->setCullMode(rhi::GraphicsPipeline::None); // the shader keeps only the entry face
-        p->setDepthTest(key.depthTest);
+        p->setCullMode(rhi::GraphicsPipeline::None); // the shader keeps only the fragment of the exit face
+        p->setDepthTest(false);                       // occlusion is done in the shader (opaque depth copy)
         p->setDepthWrite(false);
-        p->setDepthOp(rhi::GraphicsPipeline::LessOrEqual);
-        rhi::GraphicsPipeline::TargetBlend blend; // premultiplied alpha
-        blend.enable = true;
-        blend.srcColor = blend.srcAlpha = rhi::GraphicsPipeline::One;
-        blend.dstColor = blend.dstAlpha = rhi::GraphicsPipeline::OneMinusSrcAlpha;
-        p->setTargetBlends({blend});
+        if (key.oit) {
+            // weighted blended OIT: accumulation is additive; coverage: c' = a + c * (1 - a)
+            rhi::GraphicsPipeline::TargetBlend accum, coverage;
+            accum.enable = true;
+            accum.srcColor = accum.srcAlpha = rhi::GraphicsPipeline::One;
+            accum.dstColor = accum.dstAlpha = rhi::GraphicsPipeline::One;
+            coverage.enable = true;
+            coverage.srcColor = coverage.srcAlpha = rhi::GraphicsPipeline::One;
+            coverage.dstColor = coverage.dstAlpha = rhi::GraphicsPipeline::OneMinusSrcAlpha;
+            p->setTargetBlends({accum, coverage});
+        } else {
+            rhi::GraphicsPipeline::TargetBlend blend; // premultiplied alpha
+            blend.enable = true;
+            blend.srcColor = blend.srcAlpha = rhi::GraphicsPipeline::One;
+            blend.dstColor = blend.dstAlpha = rhi::GraphicsPipeline::OneMinusSrcAlpha;
+            p->setTargetBlends({blend});
+        }
         p->setShaderResourceBindings(srb);
         p->setRenderPassDescriptor(key.rp);
         if (!p->create()) {
@@ -344,12 +383,14 @@ void StreamingVolumeRenderer::initialize(GraphicsContext& gfx)
     registerVolumeShaders();
     auto vs = loadShader("streamed_volume.vert");
     auto fs = loadShader("streamed_volume.frag");
-    if (!vs || !fs) {
+    auto fsOit = loadShader("streamed_volume_oit.frag");
+    if (!vs || !fs || !fsOit) {
         gfx.log().error("StreamingVolumeRenderer: built-in shaders are missing from the build");
         return;
     }
     d->vs = vs.value();
     d->fs = fs.value();
+    d->fsOit = fsOit.value();
     rhi::Device* rhi = gfx.rhi();
     const int align = rhi->ubufAlignment();
     d->stride = static_cast<std::uint32_t>((sizeof(StreamUbo) + align - 1) / align * align);
@@ -357,7 +398,9 @@ void StreamingVolumeRenderer::initialize(GraphicsContext& gfx)
                                       rhi::Sampler::ClampToEdge, rhi::Sampler::ClampToEdge, rhi::Sampler::ClampToEdge));
     d->nearest = adopt(rhi->newSampler(rhi::Sampler::Nearest, rhi::Sampler::Nearest, rhi::Sampler::None,
                                        rhi::Sampler::ClampToEdge, rhi::Sampler::ClampToEdge, rhi::Sampler::ClampToEdge));
-    if (!d->linear->create() || !d->nearest->create())
+    d->depthSampler = adopt(rhi->newSampler(rhi::Sampler::Nearest, rhi::Sampler::Nearest, rhi::Sampler::None,
+                                            rhi::Sampler::ClampToEdge, rhi::Sampler::ClampToEdge));
+    if (!d->linear->create() || !d->nearest->create() || !d->depthSampler->create() || !d->flags.create(rhi))
         return;
     d->ready = d->growUbo(rhi, 4);
 }
@@ -372,6 +415,8 @@ void StreamingVolumeRenderer::releaseResources(GraphicsContext& gfx)
     d->draws.clear();
     d->linear.reset();
     d->nearest.reset();
+    d->depthSampler.reset();
+    d->flags.reset();
     d->ubo.reset();
     d->ready = false;
 }
@@ -409,6 +454,9 @@ void StreamingVolumeRenderer::prepare(const RenderScene& scene, FramePrepareCont
 
     const StreamingSettings settings = d->control->settings();
     rhi::ResourceUpdateBatch* up = ctx.updates();
+    d->flags.update(up);
+    TranslucentRange baseRange;
+    baseRange.opaqueDepth = ctx.opaqueDepthTexture();
     for (const StreamedVolumeItem* item : eligible) {
         const auto source = d->provider->source(item->volume);
         if (!source)
@@ -518,9 +566,6 @@ void StreamingVolumeRenderer::prepare(const RenderScene& scene, FramePrepareCont
         }
 
         const Vec3 eyeTex = transformPoint(*worldToTex, view.cameraPosition);
-        const double margin = 1e-4;
-        const bool inside = eyeTex.x > margin && eyeTex.x < 1 - margin && eyeTex.y > margin && eyeTex.y < 1 - margin &&
-                            eyeTex.z > margin && eyeTex.z < 1 - margin;
 
         const Vec3 ext = g.extentMm();
         const double minSpacing = std::min({g.spacing.x, g.spacing.y, g.spacing.z});
@@ -542,7 +587,10 @@ void StreamingVolumeRenderer::prepare(const RenderScene& scene, FramePrepareCont
         u.eyeTex[0] = static_cast<float>(eyeTex.x);
         u.eyeTex[1] = static_cast<float>(eyeTex.y);
         u.eyeTex[2] = static_cast<float>(eyeTex.z);
-        u.eyeTex[3] = inside ? 1.0f : 0.0f;
+        if (!ndcToTexMatrix(view, *worldToTex, u.ndcToTex))
+            continue; // degenerate camera
+        u.viewport[0] = static_cast<float>(view.width);
+        u.viewport[1] = static_cast<float>(view.height);
         u.lightDir[0] = view.lighting.directionToLight.x;
         u.lightDir[1] = view.lighting.directionToLight.y;
         u.lightDir[2] = view.lighting.directionToLight.z;
@@ -576,8 +624,10 @@ void StreamingVolumeRenderer::prepare(const RenderScene& scene, FramePrepareCont
         const std::uint32_t offset = static_cast<std::uint32_t>(drawIndex) * d->stride;
         up->updateDynamicBuffer(d->ubo.get(), offset, sizeof(StreamUbo), &u);
 
-        const PipelineKey key{!inside, ctx.sampleCount(), ctx.renderPassDescriptor()};
-        rhi::GraphicsPipeline* pipeline = d->pipelineFor(gfx, key, slot.srb.get());
+        const bool oit = ctx.transparencyMode() == TransparencyMode::WeightedBlended;
+        const PipelineKey key{oit, oit ? 1 : ctx.sampleCount(), ctx.translucentRenderPassDescriptor()};
+        rhi::ShaderResourceBindings* layoutSrb = d->srbFor(gfx.rhi(), slot, baseRange);
+        rhi::GraphicsPipeline* pipeline = layoutSrb ? d->pipelineFor(gfx, key, layoutSrb) : nullptr;
         if (!pipeline)
             continue;
         d->draws.push_back({pipeline, drawIndex, offset});
@@ -585,9 +635,8 @@ void StreamingVolumeRenderer::prepare(const RenderScene& scene, FramePrepareCont
         const Vec3 centreWorld = transformPoint(texToWorld, {0.5, 0.5, 0.5});
         const std::uint32_t layer =
             item->layerMask ? static_cast<std::uint32_t>(std::countr_zero(item->layerMask)) : 0u;
-        ctx.submit(categories::Transparent,
-                   sortkey::transparent(layer, item->priority, view.normalizedDepth(centreWorld)),
-                   static_cast<std::uint32_t>(drawIndex));
+        ctx.submitTranslucent(sortkey::transparent(layer, item->priority, view.normalizedDepth(centreWorld)),
+                              static_cast<std::uint32_t>(drawIndex));
     }
 }
 
@@ -595,14 +644,20 @@ void StreamingVolumeRenderer::render(RenderContext& ctx, const RenderQueue& queu
 {
     rhi::CommandBuffer* cb = ctx.commandBuffer();
     rhi::GraphicsPipeline* bound = nullptr;
+    const TranslucentRange& range = ctx.translucentRange();
+    if (!range.opaqueDepth)
+        return;
     for (const RenderQueueEntry& e : queue.entries()) {
         const Draw& draw = d->draws[e.payload];
+        rhi::ShaderResourceBindings* srb = d->srbFor(ctx.graphics().rhi(), d->drawSlots[draw.slot], range);
+        if (!srb)
+            continue;
         if (draw.pipeline != bound) {
             cb->setGraphicsPipeline(draw.pipeline);
             bound = draw.pipeline;
         }
         const rhi::CommandBuffer::DynamicOffset dyn{0, draw.dynamicOffset};
-        cb->setShaderResources(d->drawSlots[draw.slot].srb.get(), 1, &dyn);
+        cb->setShaderResources(srb, 1, &dyn);
         cb->draw(36);
         ctx.countDraw();
     }

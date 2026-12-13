@@ -14,6 +14,7 @@
 #include <mvx/core/Result.hpp>
 #include <mvx/graphics/Export.hpp>
 #include <mvx/graphics/GpuResources.hpp>
+#include <mvx/graphics/SharedGpuResources.hpp>
 
 namespace mvx {
 
@@ -70,7 +71,7 @@ private:
     OffscreenTarget() = default;
     [[nodiscard]] Result<void> createDepthAndTargets(GraphicsContext& context, int sampleCount);
 
-    GraphicsContext* m_context = nullptr;
+    std::weak_ptr<SharedGpuResources> m_shared;   // accounting only: the target must not keep the device alive
     Size m_size;
     RhiPtr<rhi::Texture> m_color;   // empty when the colour texture is external
     rhi::Texture* m_colorRaw = nullptr;

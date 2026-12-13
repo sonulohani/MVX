@@ -5,25 +5,18 @@
 // See the LICENSE file in the project root for the full license text.
 
 #version 440
+#extension GL_GOOGLE_include_directive : require
+#define MVX_VOLUME_FRAGMENT
+#include "volume_common.glsl"
 
 layout(location = 0) in vec3 vTex;
-layout(location = 0) out vec4 fragColor;
 
 layout(std140, binding = 0) uniform StreamedVolumeData {
-    mat4 viewProj;
-    mat4 texToWorld;
-    mat4 gradToWorld;
-    vec4 eyeTex;
-    vec4 lightDir;
-    vec4 encoding;
-    vec4 params;
-    vec4 extentMm;
-    vec4 invDims;
-    vec4 plane;
-    vec4 dims0;
-    vec4 cellSize;
-    vec4 atlasInfo;
-    vec4 pageInfo;
+    MVX_VOLUME_COMMON_FIELDS
+    vec4 dims0;         // xyz: level-0 voxels, w: brick size
+    vec4 cellSize;      // xyz: one page table cell (brick) in texture space, w: brick border
+    vec4 atlasInfo;     // xyz: brick atlas size in texels, w: texels per slot edge
+    vec4 pageInfo;      // xyz: page table size in cells
 } u;
 
 layout(binding = 1) uniform sampler3D atlasTex; // bricks, linear
@@ -75,82 +68,70 @@ vec4 transfer(float w)
     return textureLod(lutTex, vec2(w * (255.0 / 256.0) + 0.5 / 256.0, 0.5), 0.0);
 }
 
-bool intersectBox(vec3 o, vec3 d, out float t0, out float t1)
-{
-    vec3 dd = mix(d, vec3(1e-9), lessThan(abs(d), vec3(1e-9)));
-    vec3 inv = 1.0 / dd;
-    vec3 a = (vec3(0.0) - o) * inv, b = (vec3(1.0) - o) * inv;
-    vec3 tmin = min(a, b), tmax = max(a, b);
-    t0 = max(max(tmin.x, tmin.y), tmin.z);
-    t1 = min(min(tmax.x, tmax.y), tmax.z);
-    return t1 > max(t0, 0.0);
-}
-
 void main()
 {
-    vec3 eye = u.eyeTex.xyz;
-    vec3 dir = normalize(vTex - eye);
-    float t0, t1;
-    if (!intersectBox(eye, dir, t0, t1))
+    Ray ray;
+    if (!setupRay(u.ndcToTex, u.viewport.xy, vTex, ray))
         discard;
-    bool inside = u.eyeTex.w > 0.5;
-    // Only the face where the ray enters draws (the far faces would draw it twice).
-    if (!inside && dot(vTex - eye, dir) > t0 + 1e-3)
-        discard;
-    float tStart = max(t0, 0.0);
     int mode = int(u.params.w + 0.5);
     float opacity = u.params.z;
+    vec3 mid = ray.origin + ray.dir * (0.5 * (ray.tMin + ray.tMax));
 
     if (mode == 2) { // slice
-        float denom = dot(u.plane.xyz, dir);
+        float denom = dot(u.plane.xyz, ray.dir);
         if (abs(denom) < 1e-9)
             discard;
-        float t = (u.plane.w - dot(u.plane.xyz, eye)) / denom;
-        if (t < tStart || t > t1)
+        float t = (u.plane.w - dot(u.plane.xyz, ray.origin)) / denom;
+        if (t < ray.tMin || t > ray.tMax)
             discard;
         float w;
-        if (!fetchWindowed(eye + dir * t, w))
+        vec3 p = ray.origin + ray.dir * t;
+        if (!fetchWindowed(p, w))
             discard;
         vec4 c = transfer(w);
         float a = clamp(opacity, 0.0, 1.0);
-        fragColor = vec4(c.rgb * a, a);
+        emitTranslucent(vec4(c.rgb * a, a), u.eyeTex.xyz, u.extentMm.xyz, p);
         return;
     }
 
-    float mmPerT = length(dir * u.extentMm.xyz);
-    float ds = u.params.x / mmPerT;
+    // Samples at the midpoints of n equal cells covering [tMin, tMax] (see volume.frag); cells whose brick is not
+    // resident are skipped as a whole.
+    float mmPerT = length(ray.dir * u.extentMm.xyz);
+    float lengthMm = (ray.tMax - ray.tMin) * mmPerT;
+    int n = int(clamp(ceil(lengthMm / u.params.x), 1.0, 4096.0));
+    float dt = (ray.tMax - ray.tMin) / float(n);
+    float t = ray.tMin + 0.5 * dt;
+
     if (mode == 1) { // MIP
         float m = 0.0;
-        float t = tStart;
-        for (int i = 0; i < 4096 && t <= t1; ++i) {
-            vec3 p = eye + dir * t;
+        for (int i = 0; i < 4096 && t <= ray.tMax; ++i) {
+            vec3 p = ray.origin + ray.dir * t;
             float w;
             if (fetchWindowed(p, w)) {
                 m = max(m, w);
-                t += ds;
+                t += dt;
             } else {
-                t += max(ds, cellExit(p, dir)); // nothing stored in this brick: skip the whole cell
+                t += max(dt, cellExit(p, ray.dir)); // nothing stored in this brick: skip the whole cell
             }
         }
         vec4 c = transfer(m);
         float a = clamp(c.a * opacity, 0.0, 1.0);
-        fragColor = vec4(c.rgb * a, a);
+        emitTranslucent(vec4(c.rgb * a, a), u.eyeTex.xyz, u.extentMm.xyz, mid);
         return;
     }
 
     // DVR, front to back
-    float stepRatio = u.params.x / u.params.y;
+    float stepRatio = dt * mmPerT / u.params.y;
     vec3 light = normalize(u.lightDir.xyz);
     vec4 acc = vec4(0.0);
-    float t = tStart;
-    for (int i = 0; i < 4096 && t <= t1; ++i) {
-        vec3 p = eye + dir * t;
+    for (int i = 0; i < 4096 && t <= ray.tMax; ++i) {
+        vec3 p = ray.origin + ray.dir * t;
         float w;
         if (!fetchWindowed(p, w)) {
-            t += max(ds, cellExit(p, dir));
+            t += max(dt, cellExit(p, ray.dir));
             continue;
         }
-        t += ds;
+        t += dt;
         vec4 c = transfer(w);
         if (c.a <= 0.0)
             continue;
@@ -170,5 +151,5 @@ void main()
         if (acc.a > 0.99)
             break;
     }
-    fragColor = acc;
+    emitTranslucent(acc, u.eyeTex.xyz, u.extentMm.xyz, mid);
 }

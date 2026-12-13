@@ -71,7 +71,10 @@ sorting is a plain radix/`std::sort` over the key. Standard categories:
 `RenderCategory::custom(n)`. Key layout for the opaque category:
 `[layer:8 | priority:8 | pipeline:16 | material:16 | depth:16]`, front-to-back;
 transparent sorts back-to-front on depth after layer/priority. The key
-builders are public helpers so custom renderers can reuse them.
+builders are public helpers so custom renderers can reuse them. Translucent renderers submit through
+`FramePrepareContext::submitTranslucent()` and read `RenderContext::translucentRange()` so they interleave with
+meshes in every transparency mode ([unified_transparency.md](unified_transparency.md)); `categories::Slab` and
+`Annotation` are the extra categories, and `IRenderer::finishFrame()` runs after all passes.
 
 ## Views
 

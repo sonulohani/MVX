@@ -237,7 +237,12 @@ struct Device::Impl {
 
     // frames
     std::vector<FrameSlot> slots;
-    std::uint64_t frameCounter = 0;      ///< frames begun
+    std::uint64_t frameCounter = 0;      ///< frame slots advanced (host frames, offscreen frames, swap-chain frames)
+    std::uint64_t recordingSerial = 0;   ///< every begin*Frame call, including views joining a hosted frame
+    // open hosted frame (views of one host frame share its slot): command buffer and who has begun in it
+    bool hostedOpen = false;
+    VkCommandBuffer hostedCmd = VK_NULL_HANDLE;
+    std::vector<const void*> hostedViews;
     std::uint32_t currentSlot = 0;
     bool inFrame = false;
     enum class FrameKind { None, Offscreen, Hosted, Swap } frameKind = FrameKind::None;
