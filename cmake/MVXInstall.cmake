@@ -31,9 +31,13 @@ install(DIRECTORY "${CMAKE_BINARY_DIR}/generated/mvx" DESTINATION ${CMAKE_INSTAL
 
 install(EXPORT MVXTargets NAMESPACE MVX:: DESTINATION ${MVX_INSTALL_CMAKEDIR})
 
-set(MVX_EXTRA_QT_COMPONENTS "")
+set(MVX_HAS_QTQUICK OFF)
+set(MVX_HAS_GLFW OFF)
 if("QtQuick" IN_LIST MVX_ALL_MODULES)
-    set(MVX_EXTRA_QT_COMPONENTS Qml Quick)
+    set(MVX_HAS_QTQUICK ON)
+endif()
+if("Glfw" IN_LIST MVX_ALL_MODULES)
+    set(MVX_HAS_GLFW ON)
 endif()
 string(REPLACE ";" " " MVX_MODULE_LIST_STR "${MVX_ALL_MODULES}")
 configure_package_config_file(

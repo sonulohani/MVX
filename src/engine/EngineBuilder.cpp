@@ -25,9 +25,9 @@ EngineBuilder& EngineBuilder::setMeshProvider(std::shared_ptr<IMeshProvider> pro
     m_meshProvider = std::move(provider);
     return *this;
 }
-EngineBuilder& EngineBuilder::useExternalContext(QRhi* rhi)
+EngineBuilder& EngineBuilder::useExternalContext(const rhi::NativeDeviceHandles& device)
 {
-    m_externalRhi = rhi;
+    m_externalDevice = device;
     return *this;
 }
 EngineBuilder& EngineBuilder::setRenderGraph(RenderGraph graph)
@@ -57,8 +57,8 @@ Result<std::unique_ptr<Engine>> EngineBuilder::build()
     engine->m_log = log;
 
     // Graphics context: owned (Model A) or borrowed (Model B).
-    if (m_externalRhi) {
-        auto ctx = GraphicsContext::borrow(m_externalRhi, log);
+    if (m_externalDevice) {
+        auto ctx = GraphicsContext::adopt(*m_externalDevice, log);
         if (!ctx)
             return ctx.error();
         engine->m_graphics = std::move(ctx).value();

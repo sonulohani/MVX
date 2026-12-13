@@ -8,7 +8,7 @@
 
 namespace mvx {
 
-QRhiTexture* RenderPassContext::texture(ResourceId id) const
+rhi::Texture* RenderPassContext::texture(ResourceId id) const
 {
     if (id == m_viewColor)
         return m_target.color;
@@ -24,8 +24,8 @@ RenderPassScope RenderPassContext::beginRenderPass(ResourceId color, ResourceId 
         m_graphics.log().error("beginRenderPass: only the view colour/depth attachments are supported");
         return RenderPassScope(nullptr);
     }
-    QRhiTextureRenderTarget* rt = load == LoadOp::Clear ? m_target.clearTarget : m_target.loadTarget;
-    const QColor clear = QColor::fromRgbF(m_view.clearColor.x, m_view.clearColor.y, m_view.clearColor.z,
+    rhi::TextureRenderTarget* rt = load == LoadOp::Clear ? m_target.clearTarget : m_target.loadTarget;
+    const rhi::Color clear = rhi::Color::fromRgbF(m_view.clearColor.x, m_view.clearColor.y, m_view.clearColor.z,
                                           m_view.clearColor.w);
     m_cb->beginPass(rt, clear, {1.0f, 0});
     m_cb->setViewport({0, 0, float(m_target.size.width()), float(m_target.size.height())});

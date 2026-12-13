@@ -19,7 +19,7 @@ namespace mvx::qtquick {
 
 /// A Qt Quick item that shows a `Session`'s scene through the camera of
 /// `session.orbit`. It renders into the item's own texture using the scene
-/// graph's QRhi (borrowed, Vulkan only) and a host-managed frame.
+/// graph's Vulkan device (adopted, Vulkan only) and a host-managed frame.
 ///
 /// Mouse input: left drag orbits, right drag pans, wheel zooms (disable with
 /// `interactive: false` to drive `session.orbit` yourself). A press and release without noticeable movement

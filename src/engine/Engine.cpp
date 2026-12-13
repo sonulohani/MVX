@@ -13,12 +13,11 @@
 namespace mvx {
 
 namespace {
-Mat4 toMat4(const QMatrix4x4& q)
+Mat4 toMat4(const Mat4f& q)
 {
     Mat4 m;
-    const float* d = q.constData(); // column-major
-    for (int i = 0; i < 16; ++i)
-        m.m[static_cast<std::size_t>(i)] = d[i];
+    for (std::size_t i = 0; i < 16; ++i)
+        m.m[i] = q.m[i]; // both column-major
     return m;
 }
 } // namespace
@@ -75,7 +74,7 @@ Result<FrameStats> Engine::renderSnapshot(std::shared_ptr<const SceneRenderData>
 }
 
 Result<FrameStats> Engine::renderHosted(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
-                                        const RenderTargetInfo& target, QRhiCommandBuffer* commandBuffer,
+                                        const RenderTargetInfo& target, rhi::CommandBuffer* commandBuffer,
                                         const RenderOptions& options)
 {
     if (!commandBuffer)
@@ -134,7 +133,7 @@ PeelTargets* Engine::peelFor(const RenderTargetInfo& target)
 }
 
 Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
-                                      const RenderTargetInfo& target, QRhiCommandBuffer* hostCb,
+                                      const RenderTargetInfo& target, rhi::CommandBuffer* hostCb,
                                       const RenderOptions& options)
 {
     const auto t0 = std::chrono::steady_clock::now();
@@ -162,7 +161,7 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
 
     // Host-managed: the caller owns the frame and its command buffer (outside any
     // render pass). Otherwise the engine runs its own offscreen frame.
-    QRhiCommandBuffer* cb = hostCb;
+    rhi::CommandBuffer* cb = hostCb;
     if (!cb) {
         auto cbResult = m_graphics->beginOffscreenFrame();
         if (!cbResult)
@@ -183,8 +182,8 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
     m_meshCache->beginFrame(frameIndex);
     m_queues.clear();
 
-    QRhi* rhi = m_graphics->rhi();
-    QRhiResourceUpdateBatch* updates = rhi->nextResourceUpdateBatch();
+    rhi::Device* rhi = m_graphics->rhi();
+    rhi::ResourceUpdateBatch* updates = rhi->nextResourceUpdateBatch();
     FramePrepareContext prep(*m_graphics, updates, view, *m_meshCache, target.renderPassDescriptor, m_queues,
                              frameIndex, m_log, stats, target.sampleCount,
                              oit ? oit->renderPassDescriptor() : nullptr, peel);
@@ -203,13 +202,13 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
 
     if (target.sampleCount > 1) {
         // Resolve the multisampled image into the single-sampled colour texture.
-        const QColor unused = QColor::fromRgbF(0, 0, 0, 0);
+        const rhi::Color unused = rhi::Color::fromRgbF(0, 0, 0, 0);
         cb->beginPass(target.resolveTarget, unused, {1.0f, 0});
         cb->endPass();
     }
 
     if (options.readback) {
-        QRhiResourceUpdateBatch* rb = rhi->nextResourceUpdateBatch();
+        rhi::ResourceUpdateBatch* rb = rhi->nextResourceUpdateBatch();
         enqueueTextureReadback(rb, target.color, options.readback);
         cb->resourceUpdate(rb);
     }
@@ -285,7 +284,7 @@ Result<std::optional<Entity>> Engine::pick(std::shared_ptr<const SceneRenderData
 }
 
 Result<void> Engine::pickHosted(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
-                                const PickOptions& options, QRhiCommandBuffer* commandBuffer,
+                                const PickOptions& options, rhi::CommandBuffer* commandBuffer,
                                 MeshPicker::Callback done)
 {
     if (!snapshot)

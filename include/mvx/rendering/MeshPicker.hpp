@@ -10,8 +10,8 @@
 #include <memory>
 #include <optional>
 
-#include <QPoint>
-#include <QSize>
+#include <mvx/core/Geometry2D.hpp>
+#include <mvx/core/Geometry2D.hpp>
 
 #include <mvx/core/Math.hpp>
 #include <mvx/core/Result.hpp>
@@ -53,7 +53,7 @@ public:
     /// outside any render pass). `view` must describe the full viewport the pixel
     /// refers to (origin top-left). `done` runs when the frame completes.
     [[nodiscard]] Result<void> record(GpuMeshCache& meshes, const SceneRenderData& snapshot, const RenderView& view,
-                                      QPoint pixel, QRhiCommandBuffer* cb, Callback done);
+                                      Point pixel, rhi::CommandBuffer* cb, Callback done);
 
 private:
     struct Impl;

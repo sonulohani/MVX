@@ -35,6 +35,10 @@ bool countingFilter(VkDebugReportFlagsEXT, VkDebugReportObjectTypeEXT, uint64_t,
     if (message && std::strstr(message, "VUID-VkImageCreateInfo-initialLayout-12478"))
         return false;
     // Qt Quick's own swapchain image-acquire synchronisation (not MVX work).
+    // Qt's own qsb-compiled shader modules trip a validation-layer capability check on Qt's Vulkan 1.0
+    // device. MVX's SPIR-V is validated on MVX-owned devices by the other GPU test suites.
+    if (message && std::strstr(message, "VUID-VkShaderModuleCreateInfo-pCode-08740"))
+        return false;
     if (message && std::strstr(message, "presentable VkImage"))
         return false;
     ++g_validationMessages;
@@ -146,6 +150,43 @@ private slots:
         QVERIFY(session.orbit()->distance() < distance);
 
         QCOMPARE(g_validationMessages.load(), 0);
+    }
+
+    void sceneWindowRendersMultisampled()
+    {
+        if (!m_vulkanOk)
+            QSKIP("no Vulkan instance");
+        QQuickWindow window;
+        window.setVulkanInstance(&m_instance);
+        window.setColor(Qt::black);
+        window.resize(256, 256);
+
+        Session session;
+        EngineConfig config = session.engineConfig();
+        config.rendering.sampleCount = 4; // resolved into Qt Quick's single-sampled texture
+        session.setEngineConfig(config);
+        session.orbit()->frame({0, 0, 0}, 40);
+        MeshView box;
+        box.setSession(&session);
+        box.setSize({40, 40, 40});
+        box.setColor(QColor(255, 0, 0));
+
+        auto* view = new SceneWindow(window.contentItem());
+        view->setSize({256, 256});
+        view->setSession(&session);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        if (window.rendererInterface()->graphicsApi() != QSGRendererInterface::Vulkan)
+            QSKIP("Qt Quick did not select the Vulkan backend");
+        QVERIFY2(waitForFrames(view, 1), qPrintable(view->error()));
+        QVERIFY2(view->error().isEmpty(), qPrintable(view->error()));
+        QTRY_VERIFY_WITH_TIMEOUT(
+            [&] {
+                const QImage img = window.grabWindow();
+                const QColor c = img.pixelColor(img.width() / 2, img.height() / 2);
+                return c.red() > 100 && c.green() < 60;
+            }(),
+            10000);
     }
 
     void twoViewsShareOneSession()

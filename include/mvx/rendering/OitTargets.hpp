@@ -8,7 +8,7 @@
 
 #include <memory>
 
-#include <QSize>
+#include <mvx/core/Geometry2D.hpp>
 
 #include <mvx/core/Result.hpp>
 #include <mvx/graphics/GpuResources.hpp>
@@ -24,36 +24,36 @@ namespace mvx {
 class MVX_RENDERING_EXPORT OitTargets {
 public:
     /// `depth` is the view's depth texture; its size must equal `size`.
-    [[nodiscard]] static Result<std::unique_ptr<OitTargets>> create(GraphicsContext& graphics, QSize size,
-                                                                    QRhiTexture* depth);
+    [[nodiscard]] static Result<std::unique_ptr<OitTargets>> create(GraphicsContext& graphics, Size size,
+                                                                    rhi::Texture* depth);
     ~OitTargets();
     OitTargets(const OitTargets&) = delete;
     OitTargets& operator=(const OitTargets&) = delete;
 
-    [[nodiscard]] QSize size() const noexcept { return m_size; }
-    [[nodiscard]] QRhiTexture* depth() const noexcept { return m_depthRaw; }
+    [[nodiscard]] Size size() const noexcept { return m_size; }
+    [[nodiscard]] rhi::Texture* depth() const noexcept { return m_depthRaw; }
     /// Both colour attachments cleared to 0, depth preserved.
-    [[nodiscard]] QRhiTextureRenderTarget* renderTarget() const noexcept { return m_rt.get(); }
+    [[nodiscard]] rhi::TextureRenderTarget* renderTarget() const noexcept { return m_rt.get(); }
     /// Create the transparent-mesh pipelines against this (two colour outputs, blending set by the caller).
-    [[nodiscard]] QRhiRenderPassDescriptor* renderPassDescriptor() const noexcept { return m_rpDesc.get(); }
+    [[nodiscard]] rhi::RenderPassDescriptor* renderPassDescriptor() const noexcept { return m_rpDesc.get(); }
 
     /// Draws the composite into the render pass active on `cb`; `rp` is that pass's descriptor.
-    void composite(QRhiCommandBuffer* cb, QRhiRenderPassDescriptor* rp, QSize viewport = {});
+    void composite(rhi::CommandBuffer* cb, rhi::RenderPassDescriptor* rp, Size viewport = {});
 
 private:
     OitTargets() = default;
 
     GraphicsContext* m_graphics = nullptr;
-    QSize m_size;
-    QRhiTexture* m_depthRaw = nullptr;
-    RhiPtr<QRhiTexture> m_accum, m_coverage;
-    RhiPtr<QRhiRenderPassDescriptor> m_rpDesc;
-    RhiPtr<QRhiTextureRenderTarget> m_rt;
-    RhiPtr<QRhiSampler> m_sampler;
-    RhiPtr<QRhiShaderResourceBindings> m_srb;
-    RhiPtr<QRhiGraphicsPipeline> m_pipeline;
-    QRhiRenderPassDescriptor* m_pipelineRp = nullptr;
-    QShader m_vs, m_fs;
+    Size m_size;
+    rhi::Texture* m_depthRaw = nullptr;
+    RhiPtr<rhi::Texture> m_accum, m_coverage;
+    RhiPtr<rhi::RenderPassDescriptor> m_rpDesc;
+    RhiPtr<rhi::TextureRenderTarget> m_rt;
+    RhiPtr<rhi::Sampler> m_sampler;
+    RhiPtr<rhi::ShaderResourceBindings> m_srb;
+    RhiPtr<rhi::GraphicsPipeline> m_pipeline;
+    rhi::RenderPassDescriptor* m_pipelineRp = nullptr;
+    rhi::Shader m_vs, m_fs;
 };
 
 } // namespace mvx

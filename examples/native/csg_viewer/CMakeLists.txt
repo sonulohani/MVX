@@ -1,0 +1,2 @@
+add_executable(mvx_native_csg_viewer main.cpp)
+target_link_libraries(mvx_native_csg_viewer PRIVATE mvx_native_common mvx_warnings)

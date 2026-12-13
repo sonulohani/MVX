@@ -10,6 +10,7 @@
 
 #include <mvx/graphics/OffscreenTarget.hpp>
 #include <mvx/graphics/ShaderLoader.hpp>
+#include "ShaderRegistration.hpp"
 
 namespace mvx {
 
@@ -30,48 +31,47 @@ struct PickObjectUbo {
 
 struct MeshPicker::Impl {
     GraphicsContext* gfx = nullptr;
-    QShader vs, fs;
-    RhiPtr<QRhiTexture> color, depth;
-    RhiPtr<QRhiRenderPassDescriptor> rpDesc;
-    RhiPtr<QRhiTextureRenderTarget> rt;
-    RhiPtr<QRhiBuffer> viewUbo, objectUbo;
-    RhiPtr<QRhiShaderResourceBindings> srb;
-    RhiPtr<QRhiGraphicsPipeline> culled, twoSided;
-    quint32 objectStride = 0;
+    rhi::Shader vs, fs;
+    RhiPtr<rhi::Texture> color, depth;
+    RhiPtr<rhi::RenderPassDescriptor> rpDesc;
+    RhiPtr<rhi::TextureRenderTarget> rt;
+    RhiPtr<rhi::Buffer> viewUbo, objectUbo;
+    RhiPtr<rhi::ShaderResourceBindings> srb;
+    RhiPtr<rhi::GraphicsPipeline> culled, twoSided;
+    std::uint32_t objectStride = 0;
     std::uint32_t objectCapacity = 0;
 
     bool rebuildObjectBuffer(std::uint32_t capacity)
     {
-        QRhi* rhi = gfx->rhi();
-        objectUbo = adopt(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, objectStride * capacity));
+        rhi::Device* rhi = gfx->rhi();
+        objectUbo = adopt(rhi->newBuffer(rhi::Buffer::Dynamic, rhi::Buffer::UniformBuffer, objectStride * capacity));
         if (!objectUbo->create())
             return false;
         objectCapacity = capacity;
-        srb->setBindings({QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage |
-                                                                          QRhiShaderResourceBinding::FragmentStage,
+        srb->setBindings({rhi::ShaderResourceBinding::uniformBuffer(0, rhi::ShaderResourceBinding::VertexStage |
+                                                                          rhi::ShaderResourceBinding::FragmentStage,
                                                                   viewUbo.get()),
-                          QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(
-                              1, QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage,
+                          rhi::ShaderResourceBinding::uniformBufferWithDynamicOffset(
+                              1, rhi::ShaderResourceBinding::VertexStage | rhi::ShaderResourceBinding::FragmentStage,
                               objectUbo.get(), sizeof(PickObjectUbo))});
         return srb->create();
     }
 
-    RhiPtr<QRhiGraphicsPipeline> makePipeline(bool doubleSided)
+    RhiPtr<rhi::GraphicsPipeline> makePipeline(bool doubleSided)
     {
         auto p = adopt(gfx->rhi()->newGraphicsPipeline());
-        p->setShaderStages({{QRhiShaderStage::Vertex, vs}, {QRhiShaderStage::Fragment, fs}});
-        QRhiVertexInputLayout layout;
+        p->setShaderStages({{rhi::ShaderStage::Vertex, vs}, {rhi::ShaderStage::Fragment, fs}});
+        rhi::VertexInputLayout layout;
         layout.setBindings({{6 * sizeof(float)}});
-        layout.setAttributes({{0, 0, QRhiVertexInputAttribute::Float3, 0},
-                              {0, 1, QRhiVertexInputAttribute::Float3, 3 * sizeof(float)}});
+        layout.setAttributes({{0, 0, rhi::VertexInputAttribute::Float3, 0}});   // the pick shader only reads positions
         p->setVertexInputLayout(layout);
-        p->setTopology(QRhiGraphicsPipeline::Triangles);
-        p->setCullMode(doubleSided ? QRhiGraphicsPipeline::None : QRhiGraphicsPipeline::Back);
-        p->setFrontFace(QRhiGraphicsPipeline::CCW);
-        p->setTargetBlends({QRhiGraphicsPipeline::TargetBlend{}}); // blending off, all channels written
+        p->setTopology(rhi::GraphicsPipeline::Triangles);
+        p->setCullMode(doubleSided ? rhi::GraphicsPipeline::None : rhi::GraphicsPipeline::Back);
+        p->setFrontFace(rhi::GraphicsPipeline::CCW);
+        p->setTargetBlends({rhi::GraphicsPipeline::TargetBlend{}}); // blending off, all channels written
         p->setDepthTest(true);
         p->setDepthWrite(true);
-        p->setDepthOp(QRhiGraphicsPipeline::Less);
+        p->setDepthOp(rhi::GraphicsPipeline::Less);
         p->setShaderResourceBindings(srb.get());
         p->setRenderPassDescriptor(rpDesc.get());
         if (!p->create())
@@ -88,22 +88,23 @@ bool MeshPicker::isInitialized() const noexcept { return d->culled && d->twoSide
 Result<void> MeshPicker::initialize(GraphicsContext& gfx)
 {
     release();
-    auto vs = loadShader(":/mvx/shaders/pick.vert.qsb");
-    auto fs = loadShader(":/mvx/shaders/pick.frag.qsb");
+    registerRenderingShaders();
+    auto vs = loadShader("pick.vert");
+    auto fs = loadShader("pick.frag");
     if (!vs || !fs)
         return makeError(ErrorCode::ResourceCreationFailed, "pick shaders are missing from the build");
     d->gfx = &gfx;
     d->vs = vs.value();
     d->fs = fs.value();
 
-    QRhi* rhi = gfx.rhi();
-    const QSize one(1, 1);
-    d->color = adopt(rhi->newTexture(QRhiTexture::RGBA32F, one, 1,
-                                     QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
-    d->depth = adopt(rhi->newTexture(QRhiTexture::D24S8, one, 1, QRhiTexture::RenderTarget));
+    rhi::Device* rhi = gfx.rhi();
+    const Size one(1, 1);
+    d->color = adopt(rhi->newTexture(rhi::Texture::RGBA32F, one, 1,
+                                     rhi::Texture::RenderTarget | rhi::Texture::UsedAsTransferSource));
+    d->depth = adopt(rhi->newTexture(rhi::Texture::D24S8, one, 1, rhi::Texture::RenderTarget));
     if (!d->color->create() || !d->depth->create())
         return makeError(ErrorCode::ResourceCreationFailed, "pick target creation failed");
-    QRhiTextureRenderTargetDescription desc{QRhiColorAttachment(d->color.get())};
+    rhi::TextureRenderTargetDescription desc{rhi::ColorAttachment(d->color.get())};
     desc.setDepthTexture(d->depth.get());
     d->rt = adopt(rhi->newTextureRenderTarget(desc));
     d->rpDesc = adopt(d->rt->newCompatibleRenderPassDescriptor());
@@ -112,8 +113,8 @@ Result<void> MeshPicker::initialize(GraphicsContext& gfx)
         return makeError(ErrorCode::ResourceCreationFailed, "pick render target creation failed");
 
     const int align = rhi->ubufAlignment();
-    d->objectStride = static_cast<quint32>((sizeof(PickObjectUbo) + align - 1) / align * align);
-    d->viewUbo = adopt(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, sizeof(PickViewUbo)));
+    d->objectStride = static_cast<std::uint32_t>((sizeof(PickObjectUbo) + align - 1) / align * align);
+    d->viewUbo = adopt(rhi->newBuffer(rhi::Buffer::Dynamic, rhi::Buffer::UniformBuffer, sizeof(PickViewUbo)));
     if (!d->viewUbo->create())
         return makeError(ErrorCode::ResourceCreationFailed, "pick uniform buffer creation failed");
     d->srb = adopt(rhi->newShaderResourceBindings());
@@ -141,7 +142,7 @@ void MeshPicker::release()
 }
 
 Result<void> MeshPicker::record(GpuMeshCache& meshes, const SceneRenderData& snapshot, const RenderView& view,
-                                QPoint pixel, QRhiCommandBuffer* cb, Callback done)
+                                Point pixel, rhi::CommandBuffer* cb, Callback done)
 {
     if (!isInitialized())
         return makeError(ErrorCode::NotInitialized, "MeshPicker is not initialized");
@@ -152,7 +153,7 @@ Result<void> MeshPicker::record(GpuMeshCache& meshes, const SceneRenderData& sna
         return {};
     }
 
-    QRhi* rhi = d->gfx->rhi();
+    rhi::Device* rhi = d->gfx->rhi();
     const std::size_t count = snapshot.meshes.size();
     if (count > d->objectCapacity &&
         !d->rebuildObjectBuffer(static_cast<std::uint32_t>(std::max<std::size_t>(count, d->objectCapacity * 2))))
@@ -174,7 +175,7 @@ Result<void> MeshPicker::record(GpuMeshCache& meshes, const SceneRenderData& sna
         vp.m[i] = view.viewProjection.m[i];
     const Mat4f cropped = toFloat(crop * vp);
 
-    QRhiResourceUpdateBatch* up = rhi->nextResourceUpdateBatch();
+    rhi::ResourceUpdateBatch* up = rhi->nextResourceUpdateBatch();
     PickViewUbo vu{};
     std::memcpy(vu.viewProj, cropped.m.data(), sizeof(vu.viewProj));
     for (int i = 0; i < view.clipPlaneCount; ++i) {
@@ -189,7 +190,7 @@ Result<void> MeshPicker::record(GpuMeshCache& meshes, const SceneRenderData& sna
     struct Draw {
         const GpuMesh* mesh;
         bool doubleSided;
-        quint32 offset;
+        std::uint32_t offset;
         std::uint32_t id;
     };
     std::vector<Draw> draws;
@@ -205,25 +206,25 @@ Result<void> MeshPicker::record(GpuMeshCache& meshes, const SceneRenderData& sna
         PickObjectUbo ou{};
         std::memcpy(ou.model, m.world.m.data(), sizeof(ou.model));
         ou.id[0] = static_cast<std::int32_t>(id);
-        const quint32 offset = static_cast<quint32>(draws.size()) * d->objectStride;
+        const std::uint32_t offset = static_cast<std::uint32_t>(draws.size()) * d->objectStride;
         up->updateDynamicBuffer(d->objectUbo.get(), offset, sizeof(ou), &ou);
         draws.push_back({gm, m.doubleSided, offset, id});
     }
 
-    cb->beginPass(d->rt.get(), QColor::fromRgbF(0, 0, 0, 0), {1.0f, 0}, up);
+    cb->beginPass(d->rt.get(), rhi::Color::fromRgbF(0, 0, 0, 0), {1.0f, 0}, up);
     cb->setViewport({0, 0, 1, 1});
     cb->setScissor({0, 0, 1, 1});
-    QRhiGraphicsPipeline* bound = nullptr;
+    rhi::GraphicsPipeline* bound = nullptr;
     for (const Draw& dr : draws) {
-        QRhiGraphicsPipeline* p = dr.doubleSided ? d->twoSided.get() : d->culled.get();
+        rhi::GraphicsPipeline* p = dr.doubleSided ? d->twoSided.get() : d->culled.get();
         if (p != bound) {
             cb->setGraphicsPipeline(p);
             bound = p;
         }
-        const QRhiCommandBuffer::DynamicOffset dyn{1, dr.offset};
+        const rhi::CommandBuffer::DynamicOffset dyn{1, dr.offset};
         cb->setShaderResources(d->srb.get(), 1, &dyn);
-        const QRhiCommandBuffer::VertexInput vin(dr.mesh->vertexBuffer.get(), 0);
-        cb->setVertexInput(0, 1, &vin, dr.mesh->indexBuffer.get(), 0, QRhiCommandBuffer::IndexUInt32);
+        const rhi::CommandBuffer::VertexInput vin(dr.mesh->vertexBuffer.get(), 0);
+        cb->setVertexInput(0, 1, &vin, dr.mesh->indexBuffer.get(), 0, rhi::CommandBuffer::IndexUInt32);
         cb->drawIndexed(dr.mesh->indexCount);
     }
     cb->endPass();
@@ -234,13 +235,13 @@ Result<void> MeshPicker::record(GpuMeshCache& meshes, const SceneRenderData& sna
     entities.reserve(count);
     for (const MeshItem& m : snapshot.meshes)
         entities.push_back(m.entity);
-    QRhiResourceUpdateBatch* rb = rhi->nextResourceUpdateBatch();
-    auto* result = new QRhiReadbackResult; // freed in the completion callback
+    rhi::ResourceUpdateBatch* rb = rhi->nextResourceUpdateBatch();
+    auto* result = new rhi::ReadbackResult; // freed in the completion callback
     result->completed = [result, entities = std::move(entities), done = std::move(done)] {
         std::optional<PickHit> hit;
-        if (result->data.size() >= static_cast<qsizetype>(4 * sizeof(float))) {
+        if (result->data.size() >= static_cast<std::size_t>(4 * sizeof(float))) {
             float px[4];
-            std::memcpy(px, result->data.constData(), sizeof(px));
+            std::memcpy(px, result->data.data(), sizeof(px));
             const auto id = static_cast<std::uint32_t>(px[3] + 0.5f); // exact: ids stay below 2^24
             if (px[3] > 0.5f && id <= entities.size())
                 hit = PickHit{entities[id - 1], Vec3{px[0], px[1], px[2]}};
@@ -248,7 +249,7 @@ Result<void> MeshPicker::record(GpuMeshCache& meshes, const SceneRenderData& sna
         delete result;
         done(std::move(hit));
     };
-    rb->readBackTexture(QRhiReadbackDescription(d->color.get()), result);
+    rb->readBackTexture(rhi::ReadbackDescription(d->color.get()), result);
     cb->resourceUpdate(rb);
     return {};
 }

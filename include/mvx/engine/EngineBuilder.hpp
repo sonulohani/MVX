@@ -32,8 +32,9 @@ public:
     EngineBuilder& setLogger(LoggerPtr logger);
     /// Replaces the default in-memory MeshLibrary.
     EngineBuilder& setMeshProvider(std::shared_ptr<IMeshProvider> provider);
-    /// Model B: render with a QRhi owned by the host (never destroyed by MVX).
-    EngineBuilder& useExternalContext(QRhi* rhi);
+    /// Model B: render with a Vulkan device owned by the host (never destroyed by MVX). Frames are
+    /// recorded into the host's command buffers with Engine::renderHosted().
+    EngineBuilder& useExternalContext(const rhi::NativeDeviceHandles& device);
     /// Replaces the default render pipeline (Opaque + Transparent).
     EngineBuilder& setRenderGraph(RenderGraph graph);
 
@@ -78,7 +79,7 @@ private:
     EngineConfig m_config;
     LoggerPtr m_logger;
     std::shared_ptr<IMeshProvider> m_meshProvider;
-    QRhi* m_externalRhi = nullptr;
+    std::optional<rhi::NativeDeviceHandles> m_externalDevice;
     std::optional<RenderGraph> m_graph;
     std::vector<RendererFactory> m_rendererFactories;
     std::vector<std::function<void(SceneExtractor&)>> m_extractorSetup;

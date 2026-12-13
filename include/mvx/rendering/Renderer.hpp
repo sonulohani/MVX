@@ -12,7 +12,7 @@
 #include <type_traits>
 #include <vector>
 
-#include <QSize>
+#include <mvx/core/Geometry2D.hpp>
 
 #include <mvx/core/Ids.hpp>
 #include <mvx/core/Logger.hpp>
@@ -47,14 +47,14 @@ struct FrameStats {
 
 /// The image a frame is rendered into. For OffscreenTarget use fromOffscreen().
 struct RenderTargetInfo {
-    QSize size;
-    QRhiTexture* color = nullptr;
-    QRhiTextureRenderTarget* clearTarget = nullptr;
-    QRhiTextureRenderTarget* loadTarget = nullptr;
-    QRhiRenderPassDescriptor* renderPassDescriptor = nullptr;
+    Size size;
+    rhi::Texture* color = nullptr;
+    rhi::TextureRenderTarget* clearTarget = nullptr;
+    rhi::TextureRenderTarget* loadTarget = nullptr;
+    rhi::RenderPassDescriptor* renderPassDescriptor = nullptr;
     int sampleCount = 1;                              ///< MSAA samples of the render targets
-    QRhiTextureRenderTarget* resolveTarget = nullptr; ///< set when sampleCount > 1: resolves into `color`
-    QRhiTexture* depth = nullptr;                     ///< the targets' depth texture (needed by OIT)
+    rhi::TextureRenderTarget* resolveTarget = nullptr; ///< set when sampleCount > 1: resolves into `color`
+    rhi::Texture* depth = nullptr;                     ///< the targets' depth texture (needed by OIT)
 
     [[nodiscard]] static RenderTargetInfo fromOffscreen(const OffscreenTarget& t)
     {
@@ -73,29 +73,29 @@ struct RendererTraits {
 /// Passed to IRenderer::prepare().
 class FramePrepareContext {
 public:
-    FramePrepareContext(GraphicsContext& graphics, QRhiResourceUpdateBatch* updates, const RenderView& view,
-                        GpuMeshCache& meshes, QRhiRenderPassDescriptor* rp, RenderQueueSet& queues,
+    FramePrepareContext(GraphicsContext& graphics, rhi::ResourceUpdateBatch* updates, const RenderView& view,
+                        GpuMeshCache& meshes, rhi::RenderPassDescriptor* rp, RenderQueueSet& queues,
                         std::uint64_t frameIndex, Log log, FrameStats& stats, int sampleCount = 1,
-                        QRhiRenderPassDescriptor* oitRp = nullptr, PeelTargets* peel = nullptr)
+                        rhi::RenderPassDescriptor* oitRp = nullptr, PeelTargets* peel = nullptr)
         : m_graphics(graphics), m_updates(updates), m_view(view), m_meshes(meshes), m_rp(rp), m_queues(queues),
           m_frameIndex(frameIndex), m_log(std::move(log)), m_stats(stats), m_sampleCount(sampleCount), m_oitRp(oitRp), m_peel(peel)
     {
     }
     [[nodiscard]] GraphicsContext& graphics() const noexcept { return m_graphics; }
     /// Resource updates recorded here are submitted before any pass executes.
-    [[nodiscard]] QRhiResourceUpdateBatch* updates() const noexcept { return m_updates; }
+    [[nodiscard]] rhi::ResourceUpdateBatch* updates() const noexcept { return m_updates; }
     [[nodiscard]] const RenderView& view() const noexcept { return m_view; }
     [[nodiscard]] GpuMeshCache& meshes() const noexcept { return m_meshes; }
     /// Compatible with every render target the built-in passes use; create pipelines against it.
-    [[nodiscard]] QRhiRenderPassDescriptor* renderPassDescriptor() const noexcept { return m_rp; }
+    [[nodiscard]] rhi::RenderPassDescriptor* renderPassDescriptor() const noexcept { return m_rp; }
     /// Non-null when weighted blended OIT is active this frame: pipelines for
     /// translucent geometry must target it (two colour outputs, see mesh_oit.frag)
     /// and be submitted to categories::OitTransparent.
-    [[nodiscard]] QRhiRenderPassDescriptor* oitRenderPassDescriptor() const noexcept { return m_oitRp; }
+    [[nodiscard]] rhi::RenderPassDescriptor* oitRenderPassDescriptor() const noexcept { return m_oitRp; }
     /// Non-null when depth peeling is active this frame: translucent geometry goes to
     /// categories::Peeled and its pipelines target peel->renderPassDescriptor().
     [[nodiscard]] PeelTargets* peelTargets() const noexcept { return m_peel; }
-    /// MSAA sample count pipelines must use (QRhiGraphicsPipeline::setSampleCount).
+    /// MSAA sample count pipelines must use (rhi::GraphicsPipeline::setSampleCount).
     [[nodiscard]] int sampleCount() const noexcept { return m_sampleCount; }
     [[nodiscard]] std::uint64_t frameIndex() const noexcept { return m_frameIndex; }
     [[nodiscard]] const Log& log() const noexcept { return m_log; }
@@ -113,32 +113,32 @@ public:
 
 private:
     GraphicsContext& m_graphics;
-    QRhiResourceUpdateBatch* m_updates;
+    rhi::ResourceUpdateBatch* m_updates;
     const RenderView& m_view;
     GpuMeshCache& m_meshes;
-    QRhiRenderPassDescriptor* m_rp;
+    rhi::RenderPassDescriptor* m_rp;
     RenderQueueSet& m_queues;
     std::uint64_t m_frameIndex;
     Log m_log;
     FrameStats& m_stats;
     std::uint32_t m_currentRenderer = 0;
     int m_sampleCount = 1;
-    QRhiRenderPassDescriptor* m_oitRp = nullptr;
+    rhi::RenderPassDescriptor* m_oitRp = nullptr;
     PeelTargets* m_peel = nullptr;
 };
 
 /// Passed to IRenderer::render(); valid only inside a render pass.
 class RenderContext {
 public:
-    RenderContext(GraphicsContext& graphics, QRhiCommandBuffer* cb, const RenderView& view,
-                  QRhiRenderPassDescriptor* rp, FrameStats& stats, PeelTargets* peel = nullptr, int peelLayer = -1)
+    RenderContext(GraphicsContext& graphics, rhi::CommandBuffer* cb, const RenderView& view,
+                  rhi::RenderPassDescriptor* rp, FrameStats& stats, PeelTargets* peel = nullptr, int peelLayer = -1)
         : m_graphics(graphics), m_cb(cb), m_view(view), m_rp(rp), m_stats(stats), m_peel(peel), m_peelLayer(peelLayer)
     {
     }
     [[nodiscard]] GraphicsContext& graphics() const noexcept { return m_graphics; }
-    [[nodiscard]] QRhiCommandBuffer* commandBuffer() const noexcept { return m_cb; }
+    [[nodiscard]] rhi::CommandBuffer* commandBuffer() const noexcept { return m_cb; }
     [[nodiscard]] const RenderView& view() const noexcept { return m_view; }
-    [[nodiscard]] QRhiRenderPassDescriptor* renderPassDescriptor() const noexcept { return m_rp; }
+    [[nodiscard]] rhi::RenderPassDescriptor* renderPassDescriptor() const noexcept { return m_rp; }
     /// While drawing categories::Peeled: the targets and the layer being rendered (0 = nearest); otherwise
     /// nullptr and -1.
     [[nodiscard]] PeelTargets* peel() const noexcept { return m_peel; }
@@ -148,9 +148,9 @@ public:
 
 private:
     GraphicsContext& m_graphics;
-    QRhiCommandBuffer* m_cb;
+    rhi::CommandBuffer* m_cb;
     const RenderView& m_view;
-    QRhiRenderPassDescriptor* m_rp;
+    rhi::RenderPassDescriptor* m_rp;
     FrameStats& m_stats;
     PeelTargets* m_peel;
     int m_peelLayer;

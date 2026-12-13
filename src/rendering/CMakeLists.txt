@@ -13,30 +13,23 @@ mvx_add_module(Rendering
         PeelTargets.cpp
     PUBLIC_LINK MVX::Scene MVX::Geometry MVX::Graphics)
 
-# Built-in shaders, embedded as Qt resources (":/mvx/shaders/...").
-# Vulkan-first: SPIR-V + reflection only (see docs/qrhi_capabilities.md).
+# Built-in shaders: GLSL -> SPIR-V (glslc), embedded in the library and registered by name
+# ("mesh.vert", ...). See cmake/MVXShaders.cmake.
 set(_sh "${PROJECT_SOURCE_DIR}/shaders/mesh")
-qt_add_shaders(mvx_rendering "mvx_mesh_shaders"
-    NOGLSL NOHLSL NOMSL
-    PREFIX "/mvx/shaders"
+mvx_add_shaders(mvx_rendering ID rendering
     BASE "${_sh}"
-    FILES "${_sh}/mesh.vert" "${_sh}/mesh.frag" "${_sh}/pick.vert" "${_sh}/pick.frag"
-          "${_sh}/oit_composite.vert" "${_sh}/oit_composite.frag" "${_sh}/peel_composite.frag")
+    FILES mesh.vert mesh.frag pick.vert pick.frag oit_composite.vert oit_composite.frag peel_composite.frag)
 
-# The same fragment shader compiled for the weighted blended OIT targets.
-qt_add_shaders(mvx_rendering "mvx_mesh_oit_shaders"
-    NOGLSL NOHLSL NOMSL
-    PREFIX "/mvx/shaders"
+# The same fragment shader compiled for the weighted blended OIT targets ...
+mvx_add_shaders(mvx_rendering ID rendering_oit
     BASE "${_sh}"
     DEFINES MVX_OIT=1
-    OUTPUTS mesh_oit.frag.qsb
-    FILES "${_sh}/mesh.frag")
+    OUTPUT mesh_oit.frag
+    FILES mesh.frag)
 
 # ... and for depth-peeling layers (extra depth inputs).
-qt_add_shaders(mvx_rendering "mvx_mesh_peel_shaders"
-    NOGLSL NOHLSL NOMSL
-    PREFIX "/mvx/shaders"
+mvx_add_shaders(mvx_rendering ID rendering_peel
     BASE "${_sh}"
     DEFINES MVX_PEEL=1
-    OUTPUTS mesh_peel.frag.qsb
-    FILES "${_sh}/mesh.frag")
+    OUTPUT mesh_peel.frag
+    FILES mesh.frag)

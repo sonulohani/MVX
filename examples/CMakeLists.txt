@@ -1,20 +1,16 @@
 add_subdirectory(custom_extension)   # library always; the program only with MVX_BUILD_EXAMPLES
 if(MVX_BUILD_EXAMPLES)
+    # Headless / Qt-free
     add_subdirectory(triangle)
     if(MVX_BUILD_VOLUME AND MVX_BUILD_MEDICAL)
         add_subdirectory(volume_viewer)
     endif()
+    # GLFW (+ Dear ImGui) windowed examples; the toolkit is chosen with MVX_EXAMPLES_UI
+    if(NOT MVX_EXAMPLES_UI STREQUAL "NONE")
+        add_subdirectory(native)
+    endif()
+    # Qt Quick examples
     if(MVX_BUILD_QTQUICK)
-        add_subdirectory(qtquick_viewer)
-        add_subdirectory(mesh_viewer)
-        add_subdirectory(multi_view)
-        add_subdirectory(csg_viewer)
-        if(MVX_BUILD_MEDICAL)
-            add_subdirectory(bone_picker)
-        endif()
-        if(MVX_BUILD_VOLUME AND MVX_BUILD_IMAGING)
-            add_subdirectory(nrrd_viewer)
-            add_subdirectory(streaming_viewer)
-        endif()
+        add_subdirectory(qtquick)
     endif()
 endif()

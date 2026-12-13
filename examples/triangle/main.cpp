@@ -4,23 +4,22 @@
 // This file is part of MVX and is licensed under the MIT License.
 // See the LICENSE file in the project root for the full license text.
 
-// Phase 1 demo: Vulkan-backed QRhi, shader loading, offscreen frame, readback.
+// Phase 1 demo: Vulkan device (no Qt, no window), shader loading, offscreen frame, readback.
 // Usage: mvx_example_triangle [output.png]
 
-#include <QGuiApplication>
-#include <QImage>
-
+#include <mvx/core/Image.hpp>
 #include <mvx/graphics/GpuResources.hpp>
 #include <mvx/graphics/GraphicsContext.hpp>
 #include <mvx/graphics/OffscreenTarget.hpp>
 #include <mvx/graphics/ShaderLoader.hpp>
 
+#include <mvx/detail/shaders_triangle_example.hpp>
+
 #include <cstdio>
 
 int main(int argc, char** argv)
 {
-    QGuiApplication app(argc, argv);
-    const QString outPath = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QStringLiteral("triangle.png");
+    const std::string outPath = argc > 1 ? argv[1] : "triangle.png";
 
     mvx::GraphicsConfig config;
     config.validationEnabled = true;
@@ -32,12 +31,13 @@ int main(int argc, char** argv)
         return 1;
     }
     auto& ctx = *ctxResult.value();
-    QRhi* rhi = ctx.rhi();
+    mvx::rhi::Device* dev = ctx.rhi();
 
-    const QSize size(512, 512);
+    mvx::detail::registerShaders_triangle_example();
+    const mvx::Size size(512, 512);
     auto target = mvx::OffscreenTarget::create(ctx, size);
-    auto vs = mvx::loadShader(":/shaders/triangle.vert.qsb");
-    auto fs = mvx::loadShader(":/shaders/triangle.frag.qsb");
+    auto vs = mvx::loadShader("triangle.vert");
+    auto fs = mvx::loadShader("triangle.frag");
     if (!target || !vs || !fs) {
         std::fprintf(stderr, "resource setup failed\n");
         return 1;
@@ -48,20 +48,21 @@ int main(int argc, char** argv)
         -0.8f, -0.8f, 0.2f, 1.f, 0.2f,
         0.8f, -0.8f, 0.2f, 0.2f, 1.f,
     };
-    auto vbuf = mvx::adopt(rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, sizeof(vertices)));
-    vbuf->create();
-    auto ubuf = mvx::adopt(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, 64));
-    ubuf->create();
-    auto srb = mvx::adopt(rhi->newShaderResourceBindings());
-    srb->setBindings({QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage, ubuf.get())});
-    srb->create();
+    using namespace mvx::rhi;
+    auto vbuf = mvx::adopt(dev->newBuffer(Buffer::Immutable, Buffer::VertexBuffer, sizeof(vertices)));
+    if (!vbuf->create()) return 1;
+    auto ubuf = mvx::adopt(dev->newBuffer(Buffer::Dynamic, Buffer::UniformBuffer, 64));
+    if (!ubuf->create()) return 1;
+    auto srb = mvx::adopt(dev->newShaderResourceBindings());
+    srb->setBindings({ShaderResourceBinding::uniformBuffer(0, ShaderResourceBinding::VertexStage, ubuf.get())});
+    if (!srb->create()) return 1;
 
-    auto pipeline = mvx::adopt(rhi->newGraphicsPipeline());
-    pipeline->setShaderStages({{QRhiShaderStage::Vertex, vs.value()}, {QRhiShaderStage::Fragment, fs.value()}});
-    QRhiVertexInputLayout layout;
+    auto pipeline = mvx::adopt(dev->newGraphicsPipeline());
+    pipeline->setShaderStages({{ShaderStage::Vertex, vs.value()}, {ShaderStage::Fragment, fs.value()}});
+    VertexInputLayout layout;
     layout.setBindings({{5 * sizeof(float)}});
-    layout.setAttributes({{0, 0, QRhiVertexInputAttribute::Float2, 0},
-                          {0, 1, QRhiVertexInputAttribute::Float3, 2 * sizeof(float)}});
+    layout.setAttributes({{0, 0, VertexInputAttribute::Float2, 0},
+                          {0, 1, VertexInputAttribute::Float3, 2 * sizeof(float)}});
     pipeline->setVertexInputLayout(layout);
     pipeline->setShaderResourceBindings(srb.get());
     pipeline->setRenderPassDescriptor(target.value()->renderPassDescriptor());
@@ -75,21 +76,21 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "%s\n", cb.error().message.c_str());
         return 1;
     }
-    auto* up = rhi->nextResourceUpdateBatch();
+    auto* up = dev->nextResourceUpdateBatch();
     up->uploadStaticBuffer(vbuf.get(), vertices);
-    up->updateDynamicBuffer(ubuf.get(), 0, 64, ctx.clipSpaceCorrection().constData());
+    up->updateDynamicBuffer(ubuf.get(), 0, 64, ctx.clipSpaceCorrection().m.data());
 
-    cb.value()->beginPass(target.value()->clearTarget(), QColor(20, 24, 32), {1.0f, 0}, up);
+    cb.value()->beginPass(target.value()->clearTarget(), Color::fromRgb(20, 24, 32), {1.0f, 0}, up);
     cb.value()->setGraphicsPipeline(pipeline.get());
     cb.value()->setViewport({0, 0, float(size.width()), float(size.height())});
     cb.value()->setShaderResources();
-    const QRhiCommandBuffer::VertexInput vin(vbuf.get(), 0);
+    const CommandBuffer::VertexInput vin(vbuf.get(), 0);
     cb.value()->setVertexInput(0, 1, &vin);
     cb.value()->draw(3);
 
-    QImage image;
-    auto* rb = rhi->nextResourceUpdateBatch();
-    target.value()->enqueueReadback(rb, [&](QImage img) { image = std::move(img); });
+    mvx::Image image;
+    auto* rb = dev->nextResourceUpdateBatch();
+    target.value()->enqueueReadback(rb, [&](mvx::Image img) { image = std::move(img); });
     cb.value()->endPass(rb);
     if (!ctx.endOffscreenFrame()) {
         std::fprintf(stderr, "frame failed\n");
@@ -98,5 +99,5 @@ int main(int argc, char** argv)
 
     std::printf("rendered on '%s', %d validation messages\n", ctx.capabilities().deviceName.c_str(),
                 int(ctx.validationMessageCount()));
-    return image.save(outPath) ? 0 : 1;
+    return image.savePng(outPath) ? 0 : 1;
 }

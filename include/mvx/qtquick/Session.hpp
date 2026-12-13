@@ -23,7 +23,7 @@ class OrbitCameraController;
 
 /// The application-side half of a Qt Quick scene: it owns the `mvx::Scene`, a
 /// shared `MeshLibrary` and the camera entity. Several `SceneWindow`s can show
-/// the same session; each one builds its own `Engine` over the window's QRhi.
+/// the same session; each one builds its own `Engine` over the window's Vulkan device.
 ///
 /// Thread affinity: a Session and its Scene belong to the GUI thread. The
 /// render thread reads the scene only inside `SceneWindow`'s synchronize step,

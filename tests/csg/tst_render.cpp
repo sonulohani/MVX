@@ -51,7 +51,7 @@ bool setupRig(Rig& rig, int samples = 1, int fragments = csg::kDefaultFragmentsP
         return false;
     }
     rig.engine = std::move(e).value();
-    auto t = OffscreenTarget::create(rig.engine->graphics(), QSize(size, size), QRhiTexture::RGBA8, samples);
+    auto t = OffscreenTarget::create(rig.engine->graphics(), Size(size, size), rhi::Texture::RGBA8, samples);
     if (!t)
         return false;
     rig.target = std::move(t).value();
@@ -122,34 +122,34 @@ Entity addTool(Rig& rig, CsgRole role, std::uint32_t target, MeshHandle mesh, Ve
     return addOp(rig, {c, mesh, pos, color});
 }
 
-Result<FrameStats> renderTo(Rig& rig, QImage& out)
+Result<FrameStats> renderTo(Rig& rig, Image& out)
 {
     RenderOptions opts;
-    opts.readback = [&](QImage img) { out = std::move(img); };
+    opts.readback = [&](Image img) { out = std::move(img); };
     return rig.engine->render(rig.scene, rig.camera, RenderTargetInfo::fromOffscreen(*rig.target), opts);
 }
 
-QImage render(Rig& rig)
+Image render(Rig& rig)
 {
-    QImage img;
+    Image img;
     auto stats = renderTo(rig, img);
     if (!stats.ok())
         qWarning() << QString::fromStdString(stats.error().message);
     return img;
 }
 
-QColor at(const QImage& img, double xMm, double yMm = 0.0)
+test::Color at(const Image& img, double xMm, double yMm = 0.0)
 {
-    return img.pixelColor(static_cast<int>(64 + 0.8 * xMm), static_cast<int>(64 - 0.8 * yMm));
+    return test::pixelColor(img, static_cast<int>(64 + 0.8 * xMm), static_cast<int>(64 - 0.8 * yMm));
 }
 
-bool isBackground(const QColor& c)
+bool isBackground(const test::Color& c)
 {
     return std::abs(c.redF() - 0.08) < 0.03 && std::abs(c.greenF() - 0.09) < 0.03 && std::abs(c.blueF() - 0.11) < 0.03;
 }
 
 /// 'r', 'g', 'b' for a clearly dominant channel, 'x' for the background, '?' otherwise (grey, mixed).
-char dominant(const QColor& c)
+char dominant(const test::Color& c)
 {
     if (isBackground(c))
         return 'x';
@@ -182,7 +182,7 @@ private slots:
         Rig rig;
         VERIFY_RIG(rig);
         addBase(rig, 1, rig.box40);
-        const QImage img = render(rig);
+        const Image img = render(rig);
         COMPARE_COLOR(at(img, 0), 'r');
         COMPARE_COLOR(at(img, 15, 15), 'r');
         COMPARE_COLOR(at(img, 30), 'x');
@@ -195,7 +195,7 @@ private slots:
         VERIFY_RIG(rig);
         const Entity e = rig.scene.createEntity("plain");
         rig.scene.addComponent<MeshComponent>(e, MeshComponent{rig.box40});
-        const QImage img = render(rig);
+        const Image img = render(rig);
         QVERIFY(!isBackground(at(img, 0)));
         QVERIFY(!rig.csgRenderer->active());
     }
@@ -207,7 +207,7 @@ private slots:
         VERIFY_RIG(rig);
         addBase(rig, 1, rig.box40);
         addTool(rig, CsgRole::Subtract, 1, rig.column, {0, 0, 0});
-        const QImage img = render(rig);
+        const Image img = render(rig);
         COMPARE_COLOR(at(img, 0), 'x');   // removed: nothing remains along the ray
         COMPARE_COLOR(at(img, 15), 'r');
         COMPARE_COLOR(at(img, 0, 15), 'r');
@@ -220,7 +220,7 @@ private slots:
             addBase(rig, 1, rig.box40);
             // a pocket: the tool starts in front of the base and ends inside it
             addTool(rig, CsgRole::Subtract, 1, rig.box20, {0, 0, 20}, kGreen, coloured);
-            const QImage img = render(rig);
+            const Image img = render(rig);
             COMPARE_COLOR(at(img, 0), coloured ? 'g' : 'r');
             COMPARE_COLOR(at(img, 15), 'r');
         }
@@ -233,7 +233,7 @@ private slots:
         addTool(rig, CsgRole::Subtract, 1, rig.plate, {-10, 0, 0});
         addTool(rig, CsgRole::Subtract, 1, rig.plate, {10, 0, 0});
         addTool(rig, CsgRole::Subtract, 1, rig.plate, {9, 0, 0}); // overlaps the second one
-        const QImage img = render(rig);
+        const Image img = render(rig);
         COMPARE_COLOR(at(img, -10), 'x');
         COMPARE_COLOR(at(img, 10), 'x');
         COMPARE_COLOR(at(img, 0), 'r');
@@ -245,7 +245,7 @@ private slots:
         VERIFY_RIG(rig);
         addBase(rig, 1, rig.sphere20);
         addTool(rig, CsgRole::Subtract, 1, rig.sphere12, {0, 0, 20}, kGreen, true);
-        const QImage img = render(rig);
+        const Image img = render(rig);
         COMPARE_COLOR(at(img, 0), 'g');   // the bowl's cut face
         COMPARE_COLOR(at(img, 17), 'r');
     }
@@ -268,7 +268,7 @@ private slots:
         VERIFY_RIG(rig);
         addBase(rig, 1, rig.box40);
         addTool(rig, CsgRole::Paint, 1, rig.box20, {0, 0, 20}, kBlue);   // contains the front face patch
-        const QImage img = render(rig);
+        const Image img = render(rig);
         COMPARE_COLOR(at(img, 0), 'b');
         COMPARE_COLOR(at(img, 15), 'r');
     }
@@ -288,7 +288,7 @@ private slots:
         const MeshHandle huge = rig.lib->add(primitives::makeBox({80, 80, 80})).value();
         addTool(rig, CsgRole::Paint, 1, huge, {0, 0, 0}, kBlue);
         addTool(rig, CsgRole::Subtract, 1, rig.column, {0, 0, 0});
-        const QImage img = render(rig);
+        const Image img = render(rig);
         COMPARE_COLOR(at(img, 0), 'x');   // the hole stays a hole
         COMPARE_COLOR(at(img, 15), 'b');
     }
@@ -300,7 +300,7 @@ private slots:
         const MeshHandle huge = rig.lib->add(primitives::makeBox({80, 80, 80})).value();
         addTool(rig, CsgRole::Paint, 1, huge, {0, 0, 0}, kBlue);
         addTool(rig, CsgRole::Subtract, 1, rig.box20, {0, 0, 20});
-        const QImage img = render(rig);
+        const Image img = render(rig);
         COMPARE_COLOR(at(img, 0), 'r');   // cut face: base colour (paint is for surviving base surfaces)
         COMPARE_COLOR(at(img, 15), 'b');
     }
@@ -376,7 +376,7 @@ private slots:
             VERIFY_RIG(rig);
             addBase(rig, 1, rig.box40, {0, 0, 0}, kRed);
             addBase(rig, 2, rig.box40, {25, 0, bz}, kGreen);
-            const QImage img = render(rig);
+            const Image img = render(rig);
             COMPARE_COLOR(at(img, -10), 'r');
             COMPARE_COLOR(at(img, 40), 'g');
             COMPARE_COLOR(at(img, 10), bz > 0 ? 'g' : 'r');   // overlap: the nearer base wins, whatever its index
@@ -388,7 +388,7 @@ private slots:
         VERIFY_RIG(rig);
         addBase(rig, 1, rig.box40, {0, 0, 30}, kRed, 0.5f);
         addBase(rig, 2, rig.box40, {0, 0, -30}, kGreen);
-        const QColor c = at(render(rig), 0);
+        const test::Color c = at(render(rig), 0);
         QVERIFY2(c.redF() > 0.5 && c.greenF() > 0.5, qPrintable(QString("%1 %2 %3").arg(c.red()).arg(c.green()).arg(c.blue())));
     }
     void opaqueCsgSurfaceHidesLayersBehindIt()
@@ -411,7 +411,7 @@ private slots:
             m.baseColor = {0.1f, 0.1f, 0.9f, 1};
             rig.scene.addComponent<MaterialComponent>(e, m);
             rig.scene.setLocalTransform(e, Transform::fromTranslation({0, 0, z}));
-            const QImage img = render(rig);
+            const Image img = render(rig);
             COMPARE_COLOR(at(img, 0), z > 0 ? 'b' : 'r');
             COMPARE_COLOR(at(img, 15), 'r');
         }
@@ -448,7 +448,7 @@ private slots:
         const MeshHandle slab = rig.lib->add(primitives::makeBox({20, 20, 5})).value();
         for (std::uint32_t i = 0; i < 8; ++i)
             addBase(rig, i + 1, slab, {0, 0, -70.0 + 20.0 * i}, kRed, 0.3f, CsgSurfaceMode::FrontAndBack);   // 16 surfaces
-        const QImage img = render(rig);
+        const Image img = render(rig);
         QCOMPARE(rig.csgRenderer->capacity().maxLayers, csg::kMaxResultSurfaces);
         QVERIFY(rig.csgRenderer->overflow().truncatedPixels > 0);
         QVERIFY(!isBackground(at(img, 0)));   // the nearest 12 still render
@@ -485,7 +485,7 @@ private slots:
         const auto uploads = rig.engine->gpuMeshes().uploadCount();
 
         rig.scene.setLocalTransform(tool, Transform::fromTranslation({0, 12, 0}));        // the tool itself
-        QImage img = render(rig);
+        Image img = render(rig);
         COMPARE_COLOR(at(img, 0, 12), 'x');
         COMPARE_COLOR(at(img, 0, 0), 'r');
 
@@ -512,7 +512,7 @@ private slots:
         QCOMPARE(rig.csgRenderer->storageBytes(), std::uint64_t{0});
         QVERIFY(rig.engine->graphics().trackedGpuBytes() < tracked);
         rig.engine->restoreGpuResources();
-        const QImage img = render(rig);
+        const Image img = render(rig);
         COMPARE_COLOR(at(img, 0), 'x');
         COMPARE_COLOR(at(img, 15), 'r');
         QVERIFY(rig.csgRenderer->storageBytes() > 0);
@@ -524,13 +524,13 @@ private slots:
         addBase(rig, 1, rig.box40);
         (void)render(rig);
         const auto small = rig.csgRenderer->storageBytes();
-        auto t = OffscreenTarget::create(rig.engine->graphics(), QSize(256, 256), QRhiTexture::RGBA8, 1);
+        auto t = OffscreenTarget::create(rig.engine->graphics(), Size(256, 256), rhi::Texture::RGBA8, 1);
         QVERIFY(t.ok());
         rig.target = std::move(t).value();
-        QImage img;
+        Image img;
         QVERIFY(renderTo(rig, img).ok());
         QVERIFY(rig.csgRenderer->storageBytes() > small);
-        QVERIFY(dominant(img.pixelColor(128, 128)) == 'r');
+        QVERIFY(dominant(test::pixelColor(img, 128, 128)) == 'r');
     }
     void multisampledTargetsWork()
     {
@@ -541,7 +541,7 @@ private slots:
             QSKIP("4x MSAA is not available");
         addBase(rig, 1, rig.box40);
         addTool(rig, CsgRole::Subtract, 1, rig.plate, {10, 0, 0});
-        const QImage img = render(rig);
+        const Image img = render(rig);
         COMPARE_COLOR(at(img, 10), 'x');
         COMPARE_COLOR(at(img, -10), 'r');
     }
@@ -571,5 +571,5 @@ private slots:
     }
 };
 
-QTEST_MAIN(TstGpuCsg)
+QTEST_GUILESS_MAIN(TstGpuCsg)
 #include "tst_render.moc"

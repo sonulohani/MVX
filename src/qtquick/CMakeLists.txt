@@ -7,5 +7,6 @@ mvx_add_module(QtQuick
         ${PROJECT_SOURCE_DIR}/include/mvx/qtquick/MeshView.hpp
         ${PROJECT_SOURCE_DIR}/include/mvx/qtquick/SceneWindow.hpp
         ${PROJECT_SOURCE_DIR}/include/mvx/qtquick/Session.hpp
-    PUBLIC_LINK MVX::Engine MVX::Csg Qt6::Quick Qt6::Qml)
+    PUBLIC_LINK MVX::Engine MVX::Csg Qt6::Quick Qt6::Qml Qt6::Gui
+    PRIVATE_LINK Qt6::GuiPrivate)
 set_target_properties(mvx_qtquick PROPERTIES AUTOMOC ON)

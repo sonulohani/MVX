@@ -1,0 +1,310 @@
+// Copyright (c) 2026 Sonu Lohani <sonulohani@gmail.com>
+// SPDX-License-Identifier: MIT
+//
+// This file is part of MVX and is licensed under the MIT License.
+// See the LICENSE file in the project root for the full license text.
+
+#pragma once
+
+#if defined(__GNUC__) || defined(__clang__)
+// Vulkan create-info structs are initialised with just their sType throughout the backend.
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#endif
+
+// Internal declarations shared by the Vulkan backend files. Not installed.
+
+#include <vulkan/vulkan.h>
+
+#include <array>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <unordered_set>
+#include <variant>
+#include <vector>
+
+#include <mvx/graphics/rhi/Rhi.hpp>
+
+namespace mvx::rhi {
+
+constexpr std::uint32_t kInvalidIndex = ~0u;
+
+// ----------------------------------------------------------------- memory ----
+
+struct MemoryBlock {
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkDeviceSize size = 0;
+    void* mapped = nullptr;
+};
+
+struct BufferAlloc {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    MemoryBlock mem;
+};
+
+struct ReadbackPending {
+    BufferAlloc buffer;
+    std::uint32_t byteSize = 0;
+    std::uint32_t srcOffset = 0;      ///< offset inside `buffer` where the data starts
+    Texture::Format format = Texture::UnknownFormat;
+    Size pixelSize;
+    ReadbackResult* result = nullptr;
+};
+
+struct FrameSlot {
+    VkCommandPool pool = VK_NULL_HANDLE;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    bool submitted = false;                              ///< fence is (or was) in flight
+    std::vector<std::function<void()>> retired;          ///< destroy callbacks, run once the slot is known idle
+    std::vector<ReadbackPending> readbacks;
+};
+
+// ----------------------------------------------------------------- Impl types --
+
+struct Buffer::Impl {
+    BufferAlloc alloc;
+    std::uint32_t slotStride = 0;    ///< bytes between per-slot copies (Dynamic buffers)
+    std::uint32_t slots = 1;
+};
+
+struct Texture::Impl {
+    VkImage image = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;          ///< sampling view (depth aspect only for depth formats)
+    VkImageView attachView = VK_NULL_HANDLE;    ///< full-aspect view for attachments
+    MemoryBlock mem;
+    VkFormat vkFormat = VK_FORMAT_UNDEFINED;
+    VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+    VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    bool external = false;
+    std::uint32_t layers = 1;
+};
+
+struct Sampler::Impl {
+    VkSampler sampler = VK_NULL_HANDLE;
+};
+
+struct ShaderResourceBindings::Impl {
+    VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;   // owned by the device cache
+    VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;   // owned by the device cache
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    struct DynamicUniform {
+        int binding;
+        Buffer* buffer;
+        bool userOffset;
+    };
+    std::vector<DynamicUniform> dynamics;               ///< sorted by binding
+    std::vector<Texture*> textures;                     ///< sampled in graphics passes
+};
+
+struct RenderPassDescriptor::Impl {
+    VkRenderPass renderPass = VK_NULL_HANDLE;
+    std::vector<VkFormat> colorFormats;
+    VkFormat depthFormat = VK_FORMAT_UNDEFINED;
+    VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
+    std::uint32_t resolveCount = 0;
+    std::uint32_t attachmentCount = 0;
+};
+
+struct TextureRenderTarget::Impl {
+    VkFramebuffer framebuffer = VK_NULL_HANDLE;
+    std::uint32_t attachmentCount = 0;
+    std::uint32_t colorCount = 0;
+    bool hasDepth = false;
+    std::vector<Texture*> colorTextures;    ///< multisampled/real colour attachments
+    std::vector<Texture*> resolveTextures;
+    Texture* depthTexture = nullptr;
+};
+
+struct GraphicsPipeline::Impl {
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    ShaderResourceBindings* srb = nullptr;
+};
+
+struct ComputePipeline::Impl {
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    ShaderResourceBindings* srb = nullptr;
+};
+
+// Recorded work inside a render pass; replayed at endPass().
+struct CmdBindPipeline { VkPipeline pipeline; VkPipelineLayout layout; };
+struct CmdBindSet { VkPipelineLayout layout; VkDescriptorSet set; std::vector<std::uint32_t> offsets; };
+struct CmdBindVertex { std::uint32_t first; std::vector<VkBuffer> buffers; std::vector<VkDeviceSize> offsets; };
+struct CmdBindIndex { VkBuffer buffer; VkDeviceSize offset; VkIndexType type; };
+struct CmdViewport { VkViewport vp; };
+struct CmdScissor { VkRect2D rect; };
+struct CmdDraw { std::uint32_t vertexCount, instanceCount, firstVertex, firstInstance; };
+struct CmdDrawIndexed { std::uint32_t indexCount, instanceCount, firstIndex; std::int32_t vertexOffset; std::uint32_t firstInstance; };
+using PassCommand = std::variant<CmdBindPipeline, CmdBindSet, CmdBindVertex, CmdBindIndex, CmdViewport, CmdScissor, CmdDraw,
+                                 CmdDrawIndexed>;
+
+struct SwapChain::Impl {
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    VkExtent2D extent{0, 0};
+    std::vector<VkImage> images;
+    std::vector<VkImageLayout> layouts;
+    std::vector<VkSemaphore> renderDone;          ///< per image
+    std::vector<VkSemaphore> acquire;             ///< per frame slot
+    std::uint32_t imageIndex = 0;
+    std::uint32_t acquireIndex = 0;
+    bool acquired = false;
+    bool outOfDate = false;
+};
+
+struct CommandBuffer::Impl {
+    Device::Impl* dev = nullptr;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+
+    // graphics pass (recorded, replayed at endPass)
+    bool inPass = false;
+    TextureRenderTarget* rt = nullptr;
+    Color clearColor;
+    DepthStencilClearValue clearDepthStencil;
+    std::vector<PassCommand> commands;
+    std::vector<Texture*> sampled;
+    GraphicsPipeline* curPipeline = nullptr;
+    ShaderResourceBindings* curSrb = nullptr;
+
+    // compute pass (recorded immediately)
+    bool inCompute = false;
+    ComputePipeline* curCompute = nullptr;
+};
+
+struct ResourceUpdateBatch::Impl {
+    struct BufferUpload {
+        Buffer* buffer;
+        std::uint32_t offset;
+        std::vector<std::uint8_t> data;
+        bool dynamic;
+    };
+    struct TextureUpload {
+        Texture* texture;
+        TextureUploadDescription desc;
+    };
+    struct TextureRead {
+        ReadbackDescription desc;
+        ReadbackResult* result;
+    };
+    struct BufferRead {
+        Buffer* buffer;
+        std::uint32_t offset, size;
+        ReadbackResult* result;
+    };
+    std::vector<BufferUpload> bufferUploads;
+    std::vector<TextureUpload> textureUploads;
+    std::vector<TextureRead> textureReads;
+    std::vector<BufferRead> bufferReads;
+    bool inUse = false;
+    void clear()
+    {
+        bufferUploads.clear();
+        textureUploads.clear();
+        textureReads.clear();
+        bufferReads.clear();
+    }
+};
+
+} // namespace mvx::rhi
+
+namespace mvx::rhi {
+
+struct Device::Impl {
+    // vulkan objects
+    VkInstance instance = VK_NULL_HANDLE;
+    VkPhysicalDevice phys = VK_NULL_HANDLE;
+    VkDevice device = VK_NULL_HANDLE;
+    VkQueue queue = VK_NULL_HANDLE;
+    std::uint32_t queueFamily = 0;
+    bool ownsDevice = false;
+    VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
+    SwapChain* activeSwap = nullptr;
+    bool debugMarkers = false;
+    bool validationActive = false;
+    std::function<void(int, const std::string&)> messageCallback;
+    std::function<void()> lockQueue, unlockQueue;
+
+    // properties
+    VkPhysicalDeviceProperties props{};
+    VkPhysicalDeviceFeatures enabledFeatures{};
+    VkPhysicalDeviceMemoryProperties memProps{};
+
+    // frames
+    std::vector<FrameSlot> slots;
+    std::uint64_t frameCounter = 0;      ///< frames begun
+    std::uint32_t currentSlot = 0;
+    bool inFrame = false;
+    enum class FrameKind { None, Offscreen, Hosted, Swap } frameKind = FrameKind::None;
+    std::unique_ptr<CommandBuffer> cb;   ///< wraps the active command buffer
+    VkCommandBuffer activeCmd = VK_NULL_HANDLE;
+
+    // caches
+    std::map<std::string, VkDescriptorSetLayout> setLayouts;
+    std::map<VkDescriptorSetLayout, VkPipelineLayout> pipelineLayouts;
+    VkPipelineCache pipelineCache = VK_NULL_HANDLE;
+
+    // live resources (for orphaning on device destruction)
+    std::unordered_set<Resource*> resources;
+    std::vector<std::unique_ptr<ResourceUpdateBatch>> batchPool;
+    std::vector<ResourceUpdateBatch*> freeBatches;
+
+    // ---- helpers
+    [[nodiscard]] std::uint32_t findMemoryType(std::uint32_t typeBits, VkMemoryPropertyFlags required,
+                                               VkMemoryPropertyFlags preferred = 0) const;
+    bool createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, bool hostVisible, BufferAlloc& out);
+    void destroyBufferNow(BufferAlloc& b);
+    bool allocateMemory(const VkMemoryRequirements& reqs, VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred,
+                        MemoryBlock& out);
+    void freeMemoryNow(MemoryBlock& m);
+    /// Run `fn` once the frames that may use the resource have completed.
+    void retire(std::function<void()> fn);
+    void retireBuffer(BufferAlloc b);
+    VkDescriptorSetLayout getSetLayout(const std::vector<ShaderResourceBinding>& bindings, std::string* sig = nullptr);
+    VkPipelineLayout getPipelineLayout(VkDescriptorSetLayout setLayout);
+
+    void recycleSlot(FrameSlot& slot);
+    void completeReadbacks(FrameSlot& slot);
+    bool waitSlot(FrameSlot& slot);
+    void beginFrameCommon(FrameKind kind);
+    void releaseAllRetired();
+    void destroyAll();
+
+    [[nodiscard]] std::uint32_t slotCount() const { return static_cast<std::uint32_t>(slots.size()); }
+};
+
+// ------------------------------------------------------------ shared helpers --
+
+[[nodiscard]] VkFormat toVkFormat(Texture::Format f, const Device::Impl& dev);
+[[nodiscard]] VkImageAspectFlags aspectOf(Texture::Format f);
+[[nodiscard]] VkSampleCountFlagBits toSampleCount(int n);
+[[nodiscard]] VkShaderStageFlags toStageFlags(Flags f);
+
+/// Image layout tracking + barrier batching (recorded into the active command buffer).
+class BarrierBatch {
+public:
+    void transition(Texture::Impl& tex, VkImageLayout newLayout);
+    /// Emits the collected image barriers plus a full memory barrier (conservative but correct).
+    void flush(VkCommandBuffer cmd, VkPipelineStageFlags srcStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+               VkPipelineStageFlags dstStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+
+private:
+    std::vector<VkImageMemoryBarrier> m_barriers;
+};
+
+/// A full memory barrier between all commands.
+void memoryBarrier(VkCommandBuffer cmd, VkPipelineStageFlags srcStage, VkAccessFlags srcAccess,
+                   VkPipelineStageFlags dstStage, VkAccessFlags dstAccess);
+
+/// Executes a batch of uploads/readbacks into `cmd` (outside a render pass).
+void executeBatch(Device::Impl& dev, VkCommandBuffer cmd, ResourceUpdateBatch* batch);
+
+/// Detaches Impl from `Device` for tests of the backend.
+[[nodiscard]] Device::Impl& implOf(Device& d);
+
+} // namespace mvx::rhi

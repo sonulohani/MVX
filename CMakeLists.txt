@@ -12,19 +12,21 @@ project(MVX
 list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake")
 
 # ---------------------------------------------------------------- options --
-option(MVX_BUILD_TESTS       "Build the Qt Test suites"           ON)
+option(MVX_BUILD_TESTS       "Build the test suites (they use Qt Test; MVX itself does not need Qt)" ON)
 option(MVX_BUILD_EXAMPLES    "Build the examples"                 ON)
 option(MVX_BUILD_BENCHMARKS  "Build the benchmarks (none yet)"    OFF)
-option(MVX_ENABLE_VULKAN     "Enable the Vulkan backend"          ON)
 option(MVX_ENABLE_VALIDATION "Allow requesting Vulkan validation" ON)
 option(MVX_FETCH_DEPENDENCIES
        "Download missing dependencies (EnTT) with FetchContent" OFF)
 option(MVX_INSTALL           "Generate install/export rules"
        ${PROJECT_IS_TOP_LEVEL})
 
-# MVX_BUILD_QTQUICK is optional. PICKING is reserved for a later phase: it is
-# accepted so presets stay stable but builds nothing yet.
-option(MVX_BUILD_QTQUICK     "Build MVX::QtQuick (QQuickRhiItem integration; needs Qt Quick)" OFF)
+# Vulkan is the only backend and MVX does not depend on Qt. Qt Quick support is an optional
+# integration module; GLFW support and the Dear ImGui helpers are optional too.
+# PICKING is reserved for a later phase: it is accepted so presets stay stable but builds nothing yet.
+option(MVX_BUILD_QTQUICK     "Build MVX::QtQuick (Qt Quick integration; needs Qt Quick)" OFF)
+option(MVX_BUILD_GLFW        "Build MVX::Glfw (window + swap chain + input helpers on top of GLFW)" OFF)
+option(MVX_BUILD_IMGUI       "Build MVX::ImGui (helpers to show MVX views inside Dear ImGui)" OFF)
 option(MVX_BUILD_IMAGING     "Build MVX::Imaging (image volumes, coordinate frames, CPU only)" ON)
 option(MVX_BUILD_VOLUME      "Build MVX::Volume (GPU volume rendering; needs Imaging)"         ON)
 option(MVX_BUILD_PICKING     "Build MVX::Picking (not implemented yet)" OFF)
@@ -32,6 +34,23 @@ option(MVX_BUILD_MEDICAL     "Build MVX::Medical (measurements; needs Imaging)" 
 option(MVX_ENABLE_NATIVE_VULKAN_INTEROP "Native Vulkan interop (not implemented yet)" OFF)
 option(MVX_ENABLE_DICOM      "DICOM adapter (not implemented yet)"      OFF)
 option(MVX_ENABLE_NIFTI      "NIfTI adapter (not implemented yet)"      OFF)
+
+# Examples: Qt Quick examples (examples/qtquick) are built with MVX_BUILD_QTQUICK. The Qt-free windowed
+# examples (examples/native) use the UI toolkit chosen here:
+#   IMGUI  GLFW window + Dear ImGui controls   (default)
+#   GLFW   GLFW window only (mouse orbit, keyboard shortcuts)
+#   NONE   skip the windowed examples
+set(MVX_EXAMPLES_UI "IMGUI" CACHE STRING "UI toolkit of the examples in examples/native: IMGUI, GLFW or NONE")
+set_property(CACHE MVX_EXAMPLES_UI PROPERTY STRINGS IMGUI GLFW NONE)
+if(NOT MVX_EXAMPLES_UI MATCHES "^(IMGUI|GLFW|NONE)$")
+    message(FATAL_ERROR "MVX_EXAMPLES_UI must be IMGUI, GLFW or NONE (got '${MVX_EXAMPLES_UI}')")
+endif()
+if(MVX_BUILD_EXAMPLES AND NOT MVX_EXAMPLES_UI STREQUAL "NONE")
+    set(MVX_BUILD_GLFW ON CACHE BOOL "" FORCE)
+    if(MVX_EXAMPLES_UI STREQUAL "IMGUI")
+        set(MVX_BUILD_IMGUI ON CACHE BOOL "" FORCE)
+    endif()
+endif()
 
 if(MVX_BUILD_VOLUME AND NOT MVX_BUILD_IMAGING)
     message(FATAL_ERROR "MVX_BUILD_VOLUME requires MVX_BUILD_IMAGING")

@@ -1,6 +1,6 @@
 # ADR-0001: Vulkan as initial backend through QRhi
 
-Status: accepted (2026-12-11)
+Status: superseded by ADR-0013 (2026-12-12)
 
 ## Context
 MVX needs GPU-first rendering that also integrates with Qt Quick. Qt 6.12 ships QRhi with a Vulkan backend; two Vulkan 1.4 devices are present on the reference machine.

@@ -1,11 +1,13 @@
 # MVX — Medical Visualization Engine
 
 GPU-first, extensible C++20 visualization library for medical and surgical
-applications, built on Qt RHI (QRhi) with Vulkan as the primary backend, an
-EnTT-backed scene graph and a configurable render graph.
+applications, built on a small MVX-owned Vulkan RHI (no Qt required), an
+EnTT-backed scene graph and a configurable render graph. Windowing is your
+choice: GLFW (`MVX::Glfw`), Dear ImGui (`MVX::ImGui`), Qt Quick (`MVX::QtQuick`),
+or none (offscreen).
 
 > **Principle:** ECS for data, scene graph for spatial relationships, render
-> graph for GPU execution, QRhi for graphics abstraction, Vulkan for GPU
+> graph for GPU execution, a thin RHI for graphics abstraction, Vulkan for GPU
 > acceleration.
 
 Status: early. See [docs/implementation_roadmap.md](docs/implementation_roadmap.md)
@@ -14,21 +16,33 @@ for the design.
 
 ## Build
 
-Requirements: CMake ≥ 3.25, Ninja, a C++20 compiler (verified: MSVC 14.52),
-Qt 6.12 (`Core Gui ShaderTools Test`, Gui private headers), Vulkan SDK, and
-EnTT 4.0 (or `-DMVX_FETCH_DEPENDENCIES=ON`).
+Requirements: CMake ≥ 3.25, Ninja, a C++20 compiler, the Vulkan SDK (loader,
+headers, `glslc`) and EnTT 4.0 (or `-DMVX_FETCH_DEPENDENCIES=ON`). The core
+libraries need **no Qt**.
+
+| Option | Default | Needs |
+| --- | --- | --- |
+| `MVX_BUILD_GLFW` | OFF | GLFW ≥ 3.3 (fetched when `MVX_FETCH_DEPENDENCIES=ON`) |
+| `MVX_BUILD_IMGUI` | OFF | Dear ImGui sources (`MVX_IMGUI_DIR`, or fetched) |
+| `MVX_BUILD_QTQUICK` | OFF | Qt ≥ 6.8 (`Core Gui GuiPrivate Qml Quick`) |
+| `MVX_BUILD_TESTS` | ON | Qt Test (tests are skipped with a warning if missing) |
 
 ```bash
 cmake -S . -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug \
-      -DCMAKE_PREFIX_PATH=<Qt prefix> -DMVX_FETCH_DEPENDENCIES=ON
+      -DMVX_FETCH_DEPENDENCIES=ON -DMVX_BUILD_GLFW=ON -DMVX_BUILD_IMGUI=ON
 cmake --build build/debug
-ctest --test-dir build/debug --output-on-failure     # GPU tests skip without a Vulkan device
+ctest --test-dir build/debug --output-on-failure
 ```
+
+Windowing in short: `mvx::glfw::configureGraphics(config)` + `WindowSurface`
+present MVX frames in a GLFW window; `mvx::imgui::TextureView` shows an MVX view
+inside an ImGui window; `mvx::OrbitCamera` is an input-agnostic camera
+controller; Qt Quick adopts Qt's own Vulkan device. See
+[ADR-0013](docs/adr/0013-native-vulkan-rhi.md).
 
 Presets are in [CMakePresets.json](CMakePresets.json) (`debug`, `release`,
 `multi`, ...). On Windows run from a developer prompt (or any shell with the MSVC
-environment) and make sure the Qt `bin` directory is on `PATH` when starting
-examples.
+environment).
 
 ## Consuming
 

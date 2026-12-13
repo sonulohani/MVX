@@ -11,7 +11,7 @@
 #include <optional>
 #include <vector>
 
-#include <QImage>
+#include <mvx/core/Image.hpp>
 
 #include <mvx/engine/EngineConfig.hpp>
 #include <mvx/engine/Export.hpp>
@@ -33,7 +33,7 @@ class EngineBuilder;
 /// Per-call (per-view / per-frame) options.
 struct RenderOptions {
     /// Receives the rendered image (read back from the target colour texture).
-    std::function<void(QImage)> readback;
+    std::function<void(Image)> readback;
     std::uint32_t layerMask = 0xFFFFFFFFu;
     /// World-space clip planes (at most RenderView::kMaxClipPlanes, extra ones are
     /// ignored with a warning). Geometry on the negative side is discarded.
@@ -49,8 +49,8 @@ struct RenderOptions {
 /// thread (the thread that built the engine, unless the host moves it). extract()
 /// must run on the thread that owns the Scene. See docs/threading_model.md.
 struct PickOptions {
-    QSize viewport;   ///< size of the view the pixel refers to (the size you render at)
-    QPoint pixel;     ///< top-left origin
+    Size viewport;   ///< size of the view the pixel refers to (the size you render at)
+    Point pixel;     ///< top-left origin
     std::uint32_t layerMask = 0xFFFFFFFFu;
     std::vector<ClipPlane> clipPlanes;   ///< same meaning as RenderOptions::clipPlanes
 };
@@ -93,7 +93,7 @@ public:
     /// `options.readback` is not supported here. The target usually comes from
     /// `OffscreenTarget::wrap()` over the host's texture.
     [[nodiscard]] Result<FrameStats> renderHosted(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
-                                                  const RenderTargetInfo& target, QRhiCommandBuffer* commandBuffer,
+                                                  const RenderTargetInfo& target, rhi::CommandBuffer* commandBuffer,
                                                   const RenderOptions& options = {});
 
     /// GPU picking: the entity of the mesh visible at a pixel, or nullopt when
@@ -112,7 +112,7 @@ public:
     /// `done` runs later, when the host's frame completes and the readback is available
     /// (possibly never if the device goes away first); it runs on the render thread.
     [[nodiscard]] Result<void> pickHosted(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
-                                          const PickOptions& options, QRhiCommandBuffer* commandBuffer,
+                                          const PickOptions& options, rhi::CommandBuffer* commandBuffer,
                                           MeshPicker::Callback done);
 
     /// Releases GPU state (renderers, mesh cache) without touching CPU assets;
@@ -128,7 +128,7 @@ private:
     Engine() = default;
     [[nodiscard]] Result<RenderView> pickView(const SceneRenderData& snapshot, Entity camera, const PickOptions& options);
     [[nodiscard]] Result<FrameStats> renderImpl(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
-                                                const RenderTargetInfo& target, QRhiCommandBuffer* hostCb,
+                                                const RenderTargetInfo& target, rhi::CommandBuffer* hostCb,
                                                 const RenderOptions& options);
 
     EngineConfig m_config;

@@ -1,0 +1,12 @@
+# Qt Quick examples (need MVX_BUILD_QTQUICK).
+add_subdirectory(qtquick_viewer)
+add_subdirectory(mesh_viewer)
+add_subdirectory(multi_view)
+add_subdirectory(csg_viewer)
+if(MVX_BUILD_MEDICAL)
+    add_subdirectory(bone_picker)
+endif()
+if(MVX_BUILD_VOLUME AND MVX_BUILD_IMAGING)
+    add_subdirectory(nrrd_viewer)
+    add_subdirectory(streaming_viewer)
+endif()

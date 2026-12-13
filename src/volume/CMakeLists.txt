@@ -4,9 +4,6 @@ mvx_add_module(Volume
     PUBLIC_LINK MVX::Rendering MVX::Imaging)
 
 set(_sh "${PROJECT_SOURCE_DIR}/shaders/volume")
-qt_add_shaders(mvx_volume "mvx_volume_shaders"
-    NOGLSL NOHLSL NOMSL
-    PREFIX "/mvx/shaders"
+mvx_add_shaders(mvx_volume ID volume
     BASE "${_sh}"
-    FILES "${_sh}/volume.vert" "${_sh}/volume.frag" "${_sh}/line.vert" "${_sh}/line.frag"
-          "${_sh}/streamed_volume.vert" "${_sh}/streamed_volume.frag")
+    FILES volume.vert volume.frag line.vert line.frag streamed_volume.vert streamed_volume.frag)

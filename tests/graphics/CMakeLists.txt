@@ -1,8 +1,6 @@
-mvx_add_test(tst_graphics GPU SOURCES tst_graphics.cpp LINK MVX::Graphics)
+mvx_add_test(tst_graphics GPU SOURCES tst_graphics.cpp LINK MVX::Graphics Vulkan::Vulkan)
 target_include_directories(tst_graphics PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)
 set(_sh "${PROJECT_SOURCE_DIR}/shaders/triangle")
-qt_add_shaders(tst_graphics "graphics_test_shaders"
-    NOGLSL NOHLSL NOMSL
-    PREFIX "/shaders"
+mvx_add_shaders(tst_graphics ID graphics_test
     BASE "${_sh}"
-    FILES "${_sh}/triangle.vert" "${_sh}/triangle.frag" "${_sh}/fill.comp")
+    FILES triangle.vert triangle.frag fill.comp)

@@ -13,6 +13,7 @@
 #include <unordered_map>
 
 #include <mvx/graphics/ShaderLoader.hpp>
+#include "ShaderRegistration.hpp"
 
 namespace mvx {
 
@@ -25,7 +26,7 @@ struct LineUbo {
 
 struct PipelineKey {
     int samples;
-    QRhiRenderPassDescriptor* rp;
+    rhi::RenderPassDescriptor* rp;
     friend bool operator==(const PipelineKey&, const PipelineKey&) = default;
 };
 struct PipelineKeyHash {
@@ -36,12 +37,12 @@ struct PipelineKeyHash {
 };
 
 struct Draw {
-    quint32 uboOffset = 0;
+    std::uint32_t uboOffset = 0;
     std::uint32_t firstInstance = 0;
     std::uint32_t instances = 0;
 };
 
-constexpr quint32 kInstanceStride = 10 * sizeof(float); // p0, p1, color
+constexpr std::uint32_t kInstanceStride = 10 * sizeof(float); // p0, p1, color
 
 } // namespace
 
@@ -69,61 +70,61 @@ std::function<std::optional<LineOverlayItem>(const ExtractContext&, const LineOv
 }
 
 struct LineOverlayRenderer::Impl {
-    QShader vs, fs;
-    RhiPtr<QRhiBuffer> ubo, vbo;
-    RhiPtr<QRhiShaderResourceBindings> srb;
-    quint32 uboStride = 0;
+    rhi::Shader vs, fs;
+    RhiPtr<rhi::Buffer> ubo, vbo;
+    RhiPtr<rhi::ShaderResourceBindings> srb;
+    std::uint32_t uboStride = 0;
     std::uint32_t uboCapacity = 0;
     std::uint32_t vboCapacity = 0; // in instances
-    std::unordered_map<PipelineKey, RhiPtr<QRhiGraphicsPipeline>, PipelineKeyHash> pipelines;
+    std::unordered_map<PipelineKey, RhiPtr<rhi::GraphicsPipeline>, PipelineKeyHash> pipelines;
     std::vector<Draw> draws;
-    QRhiGraphicsPipeline* current = nullptr; // for the frame being prepared
+    rhi::GraphicsPipeline* current = nullptr; // for the frame being prepared
     bool ready = false;
 
-    bool growUbo(QRhi* rhi, std::uint32_t count)
+    bool growUbo(rhi::Device* rhi, std::uint32_t count)
     {
-        ubo = adopt(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, uboStride * count));
+        ubo = adopt(rhi->newBuffer(rhi::Buffer::Dynamic, rhi::Buffer::UniformBuffer, uboStride * count));
         if (!ubo->create())
             return false;
         uboCapacity = count;
         srb = adopt(rhi->newShaderResourceBindings());
-        srb->setBindings({QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(
-            0, QRhiShaderResourceBinding::VertexStage, ubo.get(), sizeof(LineUbo))});
+        srb->setBindings({rhi::ShaderResourceBinding::uniformBufferWithDynamicOffset(
+            0, rhi::ShaderResourceBinding::VertexStage, ubo.get(), sizeof(LineUbo))});
         return srb->create();
     }
 
-    bool growVbo(QRhi* rhi, std::uint32_t instances)
+    bool growVbo(rhi::Device* rhi, std::uint32_t instances)
     {
-        vbo = adopt(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, kInstanceStride * instances));
+        vbo = adopt(rhi->newBuffer(rhi::Buffer::Dynamic, rhi::Buffer::VertexBuffer, kInstanceStride * instances));
         if (!vbo->create())
             return false;
         vboCapacity = instances;
         return true;
     }
 
-    QRhiGraphicsPipeline* pipelineFor(GraphicsContext& gfx, const PipelineKey& key)
+    rhi::GraphicsPipeline* pipelineFor(GraphicsContext& gfx, const PipelineKey& key)
     {
         if (auto it = pipelines.find(key); it != pipelines.end())
             return it->second.get();
         auto p = adopt(gfx.rhi()->newGraphicsPipeline());
-        p->setShaderStages({{QRhiShaderStage::Vertex, vs}, {QRhiShaderStage::Fragment, fs}});
-        QRhiVertexInputLayout layout;
-        layout.setBindings({{kInstanceStride, QRhiVertexInputBinding::PerInstance}});
-        layout.setAttributes({{0, 0, QRhiVertexInputAttribute::Float3, 0},
-                              {0, 1, QRhiVertexInputAttribute::Float3, 3 * sizeof(float)},
-                              {0, 2, QRhiVertexInputAttribute::Float4, 6 * sizeof(float)}});
+        p->setShaderStages({{rhi::ShaderStage::Vertex, vs}, {rhi::ShaderStage::Fragment, fs}});
+        rhi::VertexInputLayout layout;
+        layout.setBindings({{kInstanceStride, rhi::VertexInputBinding::PerInstance}});
+        layout.setAttributes({{0, 0, rhi::VertexInputAttribute::Float3, 0},
+                              {0, 1, rhi::VertexInputAttribute::Float3, 3 * sizeof(float)},
+                              {0, 2, rhi::VertexInputAttribute::Float4, 6 * sizeof(float)}});
         p->setVertexInputLayout(layout);
         p->setSampleCount(key.samples);
-        p->setTopology(QRhiGraphicsPipeline::Triangles);
-        p->setCullMode(QRhiGraphicsPipeline::None);
+        p->setTopology(rhi::GraphicsPipeline::Triangles);
+        p->setCullMode(rhi::GraphicsPipeline::None);
         p->setDepthTest(false);
         p->setDepthWrite(false);
-        QRhiGraphicsPipeline::TargetBlend blend; // straight alpha
+        rhi::GraphicsPipeline::TargetBlend blend; // straight alpha
         blend.enable = true;
-        blend.srcColor = QRhiGraphicsPipeline::SrcAlpha;
-        blend.dstColor = QRhiGraphicsPipeline::OneMinusSrcAlpha;
-        blend.srcAlpha = QRhiGraphicsPipeline::One;
-        blend.dstAlpha = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+        blend.srcColor = rhi::GraphicsPipeline::SrcAlpha;
+        blend.dstColor = rhi::GraphicsPipeline::OneMinusSrcAlpha;
+        blend.srcAlpha = rhi::GraphicsPipeline::One;
+        blend.dstAlpha = rhi::GraphicsPipeline::OneMinusSrcAlpha;
         p->setTargetBlends({blend});
         p->setShaderResourceBindings(srb.get());
         p->setRenderPassDescriptor(key.rp);
@@ -131,7 +132,7 @@ struct LineOverlayRenderer::Impl {
             gfx.log().error("LineOverlayRenderer: graphics pipeline creation failed");
             return nullptr;
         }
-        QRhiGraphicsPipeline* raw = p.get();
+        rhi::GraphicsPipeline* raw = p.get();
         pipelines.emplace(key, std::move(p));
         return raw;
     }
@@ -142,17 +143,18 @@ LineOverlayRenderer::~LineOverlayRenderer() = default;
 
 void LineOverlayRenderer::initialize(GraphicsContext& gfx)
 {
-    auto vs = loadShader(":/mvx/shaders/line.vert.qsb");
-    auto fs = loadShader(":/mvx/shaders/line.frag.qsb");
+    registerVolumeShaders();
+    auto vs = loadShader("line.vert");
+    auto fs = loadShader("line.frag");
     if (!vs || !fs) {
         gfx.log().error("LineOverlayRenderer: built-in shaders are missing from the build");
         return;
     }
     d->vs = vs.value();
     d->fs = fs.value();
-    QRhi* rhi = gfx.rhi();
+    rhi::Device* rhi = gfx.rhi();
     const int align = rhi->ubufAlignment();
-    d->uboStride = static_cast<quint32>((sizeof(LineUbo) + align - 1) / align * align);
+    d->uboStride = static_cast<std::uint32_t>((sizeof(LineUbo) + align - 1) / align * align);
     d->ready = d->growUbo(rhi, 8) && d->growVbo(rhi, 64);
 }
 
@@ -194,7 +196,7 @@ void LineOverlayRenderer::prepare(const RenderScene& scene, FramePrepareContext&
         return;
     }
 
-    QRhiResourceUpdateBatch* up = ctx.updates();
+    rhi::ResourceUpdateBatch* up = ctx.updates();
     const PipelineKey key{ctx.sampleCount(), ctx.renderPassDescriptor()};
     d->current = d->pipelineFor(gfx, key);
     if (!d->current)
@@ -214,7 +216,7 @@ void LineOverlayRenderer::prepare(const RenderScene& scene, FramePrepareContext&
         u.params[1] = static_cast<float>(view.width);
         u.params[2] = static_cast<float>(view.height);
         const std::size_t drawIndex = d->draws.size();
-        const quint32 offset = static_cast<quint32>(drawIndex) * d->uboStride;
+        const std::uint32_t offset = static_cast<std::uint32_t>(drawIndex) * d->uboStride;
         up->updateDynamicBuffer(d->ubo.get(), offset, sizeof(LineUbo), &u);
         const auto count = static_cast<std::uint32_t>(item->segments.size());
         d->draws.push_back({offset, first, count});
@@ -224,19 +226,19 @@ void LineOverlayRenderer::prepare(const RenderScene& scene, FramePrepareContext&
         ctx.submit(categories::Transparent, sortkey::transparent(layer, item->priority, 0.0),
                    static_cast<std::uint32_t>(drawIndex));
     }
-    up->updateDynamicBuffer(d->vbo.get(), 0, static_cast<quint32>(data.size() * sizeof(float)), data.data());
+    up->updateDynamicBuffer(d->vbo.get(), 0, static_cast<std::uint32_t>(data.size() * sizeof(float)), data.data());
 }
 
 void LineOverlayRenderer::render(RenderContext& ctx, const RenderQueue& queue)
 {
-    QRhiCommandBuffer* cb = ctx.commandBuffer();
+    rhi::CommandBuffer* cb = ctx.commandBuffer();
     if (!d->current)
         return;
     cb->setGraphicsPipeline(d->current);
-    const QRhiCommandBuffer::VertexInput input(d->vbo.get(), 0);
+    const rhi::CommandBuffer::VertexInput input(d->vbo.get(), 0);
     for (const RenderQueueEntry& e : queue.entries()) {
         const Draw& draw = d->draws[e.payload];
-        const QRhiCommandBuffer::DynamicOffset dyn{0, draw.uboOffset};
+        const rhi::CommandBuffer::DynamicOffset dyn{0, draw.uboOffset};
         cb->setShaderResources(d->srb.get(), 1, &dyn);
         cb->setVertexInput(0, 1, &input);
         cb->draw(6, draw.instances, 0, draw.firstInstance);

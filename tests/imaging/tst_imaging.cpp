@@ -426,5 +426,5 @@ private slots:
     }
 };
 
-QTEST_MAIN(TstImaging)
+QTEST_GUILESS_MAIN(TstImaging)
 #include "tst_imaging.moc"

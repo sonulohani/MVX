@@ -10,6 +10,8 @@
 
 #include <mvx/graphics/ShaderLoader.hpp>
 
+#include <mvx/detail/shaders_consumer.hpp>
+
 namespace consumer {
 
 namespace {
@@ -25,25 +27,25 @@ struct ItemUbo {
 } // namespace
 
 struct LandmarkRenderer::Impl {
-    QShader vs, fs;
-    mvx::RhiPtr<QRhiBuffer> viewUbo, itemUbo;
-    mvx::RhiPtr<QRhiShaderResourceBindings> srb;
-    mvx::RhiPtr<QRhiGraphicsPipeline> pipeline;
-    QRhiRenderPassDescriptor* pipelineRp = nullptr;
-    quint32 stride = 0;
+    mvx::rhi::Shader vs, fs;
+    mvx::RhiPtr<mvx::rhi::Buffer> viewUbo, itemUbo;
+    mvx::RhiPtr<mvx::rhi::ShaderResourceBindings> srb;
+    mvx::RhiPtr<mvx::rhi::GraphicsPipeline> pipeline;
+    mvx::rhi::RenderPassDescriptor* pipelineRp = nullptr;
+    std::uint32_t stride = 0;
     std::uint32_t capacity = 0;
     std::uint32_t drawCount = 0;
     bool ready = false;
 
-    bool rebuild(QRhi* rhi, std::uint32_t cap)
+    bool rebuild(mvx::rhi::Device* rhi, std::uint32_t cap)
     {
-        itemUbo = mvx::adopt(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, stride * cap));
+        itemUbo = mvx::adopt(rhi->newBuffer(mvx::rhi::Buffer::Dynamic, mvx::rhi::Buffer::UniformBuffer, stride * cap));
         if (!itemUbo->create())
             return false;
         capacity = cap;
-        const auto stages = QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage;
-        srb->setBindings({QRhiShaderResourceBinding::uniformBuffer(0, stages, viewUbo.get()),
-                          QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(1, stages, itemUbo.get(),
+        const auto stages = mvx::rhi::ShaderResourceBinding::VertexStage | mvx::rhi::ShaderResourceBinding::FragmentStage;
+        srb->setBindings({mvx::rhi::ShaderResourceBinding::uniformBuffer(0, stages, viewUbo.get()),
+                          mvx::rhi::ShaderResourceBinding::uniformBufferWithDynamicOffset(1, stages, itemUbo.get(),
                                                                                     sizeof(ItemUbo))});
         return srb->create();
     }
@@ -54,18 +56,19 @@ LandmarkRenderer::~LandmarkRenderer() = default;
 
 void LandmarkRenderer::initialize(mvx::GraphicsContext& gfx)
 {
-    auto vs = mvx::loadShader(":/consumer/shaders/landmark.vert.qsb");
-    auto fs = mvx::loadShader(":/consumer/shaders/landmark.frag.qsb");
+    mvx::detail::registerShaders_consumer();
+    auto vs = mvx::loadShader("landmark.vert");
+    auto fs = mvx::loadShader("landmark.frag");
     if (!vs || !fs) {
         gfx.log().error("landmark shaders missing");
         return;
     }
     d->vs = vs.value();
     d->fs = fs.value();
-    QRhi* rhi = gfx.rhi();
-    d->stride = static_cast<quint32>((sizeof(ItemUbo) + rhi->ubufAlignment() - 1) / rhi->ubufAlignment() *
+    mvx::rhi::Device* rhi = gfx.rhi();
+    d->stride = static_cast<std::uint32_t>((sizeof(ItemUbo) + rhi->ubufAlignment() - 1) / rhi->ubufAlignment() *
                                      rhi->ubufAlignment());
-    d->viewUbo = mvx::adopt(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, sizeof(ViewUbo)));
+    d->viewUbo = mvx::adopt(rhi->newBuffer(mvx::rhi::Buffer::Dynamic, mvx::rhi::Buffer::UniformBuffer, sizeof(ViewUbo)));
     d->ready = d->viewUbo->create();
     d->srb = mvx::adopt(rhi->newShaderResourceBindings());
     d->ready = d->ready && d->rebuild(rhi, 16);
@@ -87,20 +90,20 @@ void LandmarkRenderer::prepare(const mvx::RenderScene& scene, mvx::FramePrepareC
     const auto& items = scene.items<LandmarkItem>();
     if (!d->ready || items.empty())
         return;
-    QRhi* rhi = ctx.graphics().rhi();
+    mvx::rhi::Device* rhi = ctx.graphics().rhi();
     if (items.size() > d->capacity && !d->rebuild(rhi, static_cast<std::uint32_t>(items.size() * 2)))
         return;
 
     if (!d->pipeline || d->pipelineRp != ctx.renderPassDescriptor()) {
         auto p = mvx::adopt(rhi->newGraphicsPipeline());
-        p->setShaderStages({{QRhiShaderStage::Vertex, d->vs}, {QRhiShaderStage::Fragment, d->fs}});
+        p->setShaderStages({{mvx::rhi::ShaderStage::Vertex, d->vs}, {mvx::rhi::ShaderStage::Fragment, d->fs}});
         p->setVertexInputLayout({});
         p->setSampleCount(ctx.sampleCount());
-        p->setTopology(QRhiGraphicsPipeline::TriangleStrip);
-        p->setCullMode(QRhiGraphicsPipeline::None);
+        p->setTopology(mvx::rhi::GraphicsPipeline::TriangleStrip);
+        p->setCullMode(mvx::rhi::GraphicsPipeline::None);
         p->setDepthTest(true);
         p->setDepthWrite(false);
-        p->setDepthOp(QRhiGraphicsPipeline::LessOrEqual);
+        p->setDepthOp(mvx::rhi::GraphicsPipeline::LessOrEqual);
         p->setShaderResourceBindings(d->srb.get());
         p->setRenderPassDescriptor(ctx.renderPassDescriptor());
         if (!p->create()) {
@@ -133,10 +136,10 @@ void LandmarkRenderer::render(mvx::RenderContext& ctx, const mvx::RenderQueue& q
 {
     if (!d->pipeline)
         return;
-    QRhiCommandBuffer* cb = ctx.commandBuffer();
+    mvx::rhi::CommandBuffer* cb = ctx.commandBuffer();
     cb->setGraphicsPipeline(d->pipeline.get());
     for (const auto& e : queue.entries()) {
-        const QRhiCommandBuffer::DynamicOffset dyn{1, e.payload * d->stride};
+        const mvx::rhi::CommandBuffer::DynamicOffset dyn{1, e.payload * d->stride};
         cb->setShaderResources(d->srb.get(), 1, &dyn);
         cb->draw(4);
         ctx.countDraw();

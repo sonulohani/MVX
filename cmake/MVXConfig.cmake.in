@@ -1,7 +1,13 @@
 @PACKAGE_INIT@
 
 include(CMakeFindDependencyMacro)
-find_dependency(Qt6 @MVX_QT_MIN_VERSION@ COMPONENTS Core Gui GuiPrivate ShaderTools @MVX_EXTRA_QT_COMPONENTS@)
+find_dependency(Vulkan)
+if(@MVX_HAS_QTQUICK@)
+    find_dependency(Qt6 @MVX_QT_MIN_VERSION@ COMPONENTS Core Gui GuiPrivate Qml Quick)
+endif()
+if(@MVX_HAS_GLFW@)
+    find_dependency(glfw3 3.3)
+endif()
 find_dependency(EnTT @MVX_ENTT_VERSION@ CONFIG)
 
 include("${CMAKE_CURRENT_LIST_DIR}/MVXTargets.cmake")

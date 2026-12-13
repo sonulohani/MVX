@@ -107,5 +107,5 @@ private slots:
     }
 };
 
-QTEST_MAIN(TstMedical)
+QTEST_GUILESS_MAIN(TstMedical)
 #include "tst_medical.moc"

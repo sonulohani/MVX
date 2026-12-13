@@ -25,8 +25,8 @@ void OitAccumulatePass::execute(RenderPassContext& ctx)
     OitTargets* oit = ctx.oit();
     if (!oit)
         return;
-    QRhiCommandBuffer* cb = ctx.commandBuffer();
-    cb->beginPass(oit->renderTarget(), QColor::fromRgbF(0, 0, 0, 0), {1.0f, 0});
+    rhi::CommandBuffer* cb = ctx.commandBuffer();
+    cb->beginPass(oit->renderTarget(), rhi::Color::fromRgbF(0, 0, 0, 0), {1.0f, 0});
     cb->setViewport({0, 0, float(ctx.targetSize().width()), float(ctx.targetSize().height())});
     cb->setScissor({0, 0, ctx.targetSize().width(), ctx.targetSize().height()});
     ctx.drawQueue(categories::OitTransparent);
@@ -47,10 +47,10 @@ void DepthPeelPass::execute(RenderPassContext& ctx)
     PeelTargets* peel = ctx.peel();
     if (!peel || ctx.queueEmpty(categories::Peeled))
         return;
-    QRhiCommandBuffer* cb = ctx.commandBuffer();
-    const QSize size = ctx.targetSize();
+    rhi::CommandBuffer* cb = ctx.commandBuffer();
+    const Size size = ctx.targetSize();
     for (int layer = 0; layer < peel->layers(); ++layer) {
-        cb->beginPass(peel->renderTarget(layer), QColor::fromRgbF(0, 0, 0, 0), {1.0f, 0});
+        cb->beginPass(peel->renderTarget(layer), rhi::Color::fromRgbF(0, 0, 0, 0), {1.0f, 0});
         cb->setViewport({0, 0, float(size.width()), float(size.height())});
         cb->setScissor({0, 0, size.width(), size.height()});
         ctx.setPeelLayer(layer);

@@ -59,7 +59,7 @@ bool setupRig(Rig& rig, int brickSize = kBrick)
         return false;
     }
     rig.engine = std::move(e).value();
-    auto t = OffscreenTarget::create(rig.engine->graphics(), QSize(128, 128), QRhiTexture::RGBA8, 1);
+    auto t = OffscreenTarget::create(rig.engine->graphics(), Size(128, 128), rhi::Texture::RGBA8, 1);
     if (!t)
         return false;
     rig.target = std::move(t).value();
@@ -124,11 +124,11 @@ void showStreamed(Rig& rig, const Look& l)
 }
 
 /// Renders frames until the renderer stops asking for more (bounded); returns the last image.
-bool renderSettled(Rig& rig, QImage& out, int* frames = nullptr)
+bool renderSettled(Rig& rig, Image& out, int* frames = nullptr)
 {
     for (int f = 0; f < 3000; ++f) {
         RenderOptions opts;
-        opts.readback = [&](QImage img) { out = std::move(img); };
+        opts.readback = [&](Image img) { out = std::move(img); };
         auto r = rig.engine->render(rig.scene, rig.camera, RenderTargetInfo::fromOffscreen(*rig.target), opts);
         if (!r) {
             qWarning() << QString::fromStdString(r.error().message);
@@ -143,31 +143,32 @@ bool renderSettled(Rig& rig, QImage& out, int* frames = nullptr)
     return false;
 }
 
-QImage renderOnce(Rig& rig)
+Image renderOnce(Rig& rig)
 {
-    QImage img;
+    Image img;
     RenderOptions opts;
-    opts.readback = [&](QImage i) { img = std::move(i); };
+    opts.readback = [&](Image i) { img = std::move(i); };
     auto r = rig.engine->render(rig.scene, rig.camera, RenderTargetInfo::fromOffscreen(*rig.target), opts);
-    return r ? img : QImage();
+    return r ? img : Image();
 }
 
 /// Mean absolute per-channel difference (0..255) of two equally sized images.
-double meanDifference(const QImage& a, const QImage& b)
+double meanDifference(const Image& a, const Image& b)
 {
-    const QImage x = a.convertToFormat(QImage::Format_RGBA8888), y = b.convertToFormat(QImage::Format_RGBA8888);
+    const Image& x = a;
+    const Image& y = b;
     if (x.size() != y.size())
         return 1e9;
     double sum = 0;
-    for (int j = 0; j < x.height(); ++j)
-        for (int i = 0; i < x.width(); ++i) {
-            const QRgb p = x.pixel(i, j), q = y.pixel(i, j);
-            sum += std::abs(qRed(p) - qRed(q)) + std::abs(qGreen(p) - qGreen(q)) + std::abs(qBlue(p) - qBlue(q));
+    for (int j = 0; j < x.height; ++j)
+        for (int i = 0; i < x.width; ++i) {
+            const std::uint32_t p = x.pixel(i, j), q = y.pixel(i, j);
+            sum += std::abs(int((p >> 16) & 0xff) - int((q >> 16) & 0xff)) + std::abs(int((p >> 8) & 0xff) - int((q >> 8) & 0xff)) + std::abs(int(p & 0xff) - int(q & 0xff));
         }
-    return sum / (3.0 * x.width() * x.height());
+    return sum / (3.0 * x.width * x.height);
 }
 
-bool isBackground(const QColor& c)
+bool isBackground(const test::Color& c)
 {
     return std::abs(c.redF() - 0.08) < 0.02 && std::abs(c.greenF() - 0.09) < 0.02 && std::abs(c.blueF() - 0.11) < 0.02;
 }
@@ -186,9 +187,9 @@ private slots:
         Look look;
         look.shaded = true;
         showWhole(rig, look);
-        const QImage whole = renderOnce(rig);
+        const Image whole = renderOnce(rig);
         showStreamed(rig, look);
-        QImage streamed;
+        Image streamed;
         QVERIFY(renderSettled(rig, streamed));
         QVERIFY(!streamed.isNull());
         const double diff = meanDifference(whole, streamed);
@@ -221,9 +222,9 @@ private slots:
 
         for (const Look& l : {mip, axial, coronalOffCentre}) {
             showWhole(rig, l);
-            const QImage whole = renderOnce(rig);
+            const Image whole = renderOnce(rig);
             showStreamed(rig, l);
-            QImage streamed;
+            Image streamed;
             QVERIFY(renderSettled(rig, streamed));
             const double diff = meanDifference(whole, streamed);
             QVERIFY2(diff < 2.0, qPrintable(QStringLiteral("mode %1: mean difference %2").arg(int(l.mode)).arg(diff)));
@@ -247,9 +248,9 @@ private slots:
         look.mode = VolumeRenderMode::Mip;
         look.window = WindowLevel::softTissue(); // bone saturates, so a coarse average of it still does
         showWhole(rig, look);
-        const QImage whole = renderOnce(rig);
+        const Image whole = renderOnce(rig);
         showStreamed(rig, look);
-        QImage streamed;
+        Image streamed;
         QVERIFY(renderSettled(rig, streamed));
 
         const auto st = rig.control->stats();
@@ -258,9 +259,9 @@ private slots:
         QVERIFY(st.streamer.slotsUsed <= 8);
         QVERIFY(st.streamer.effectiveLodBias > 1.0);        // the view was coarsened to fit
         QVERIFY(st.cacheBytes < st.fullBytes);
-        QVERIFY(!isBackground(streamed.pixelColor(64, 64))); // there is a volume on screen
+        QVERIFY(!isBackground(test::pixelColor(streamed, 64, 64))); // there is a volume on screen
         // coarse, but still the same picture: the bone sphere is the brightest thing on the left of centre
-        QVERIFY(streamed.pixelColor(static_cast<int>(64 + 0.8 * 19), 64).red() > 200);
+        QVERIFY(test::pixelColor(streamed, static_cast<int>(64 + 0.8 * 19), 64).red() > 200);
         const double diff = meanDifference(whole, streamed);
         QVERIFY2(diff < 25.0, qPrintable(QStringLiteral("mean difference %1").arg(diff)));
         QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
@@ -286,21 +287,21 @@ private slots:
         rig.scene.patchComponent<CameraComponent>(rig.camera, [](CameraComponent& c) { c.orthoHeight = 48.0; });
         auto lookAt = [&](double x) {
             rig.scene.setLocalTransform(rig.camera, Transform::fromTranslation({x, 0, 300}));
-            QImage img;
-            return renderSettled(rig, img) ? img : QImage();
+            Image img;
+            return renderSettled(rig, img) ? img : Image();
         };
         // world x = 25 (inside the bone sphere) is at image column 64 + (25 - cameraX) / 48 * 128
         const auto boneColumn = [](double cameraX) { return static_cast<int>(64 + (25 - cameraX) / 48.0 * 128.0); };
 
-        const QImage first = lookAt(40);
+        const Image first = lookAt(40);
         QVERIFY(!first.isNull());
-        QVERIFY(first.pixelColor(boneColumn(40), 64).red() > 200);
-        const QImage away = lookAt(-40);
+        QVERIFY(test::pixelColor(first, boneColumn(40), 64).red() > 200);
+        const Image away = lookAt(-40);
         QVERIFY(!away.isNull());
-        QVERIFY(!isBackground(away.pixelColor(64, 64)));
-        const QImage back = lookAt(40);
+        QVERIFY(!isBackground(test::pixelColor(away, 64, 64)));
+        const Image back = lookAt(40);
         QVERIFY(!back.isNull());
-        QVERIFY(back.pixelColor(boneColumn(40), 64).red() > 200);
+        QVERIFY(test::pixelColor(back, boneColumn(40), 64).red() > 200);
         QVERIFY(meanDifference(first, back) < 2.0); // evicted and streamed again: the same picture
 
         const auto st = rig.control->stats();
@@ -318,13 +319,13 @@ private slots:
         Look bone;  // only bone (1000 HU) is opaque; the body and the air are transparent
         bone.tf = TransferFunction({{0.0, {0, 0, 0, 0}}, {0.6, {0, 0, 0, 0}}, {0.8, {1, 1, 1, 1}}, {1.0, {1, 1, 1, 1}}});
         showStreamed(rig, bone);
-        QImage img;
+        Image img;
         QVERIFY(renderSettled(rig, img));
         const auto st = rig.control->stats();
         QVERIFY(st.streamer.bricksLoaded > 0);
         QVERIFY2(st.streamer.bricksLoaded < 30, qPrintable(QString::number(st.streamer.bricksLoaded)));
         QVERIFY(st.streamer.emptyLeaves > 0);
-        QVERIFY(img.pixelColor(static_cast<int>(64 + 0.8 * 19), 64).red() > 100); // the bone is there
+        QVERIFY(test::pixelColor(img, static_cast<int>(64 + 0.8 * 19), 64).red() > 100); // the bone is there
     }
 
     void settingsChangeRebuildsTheCache()
@@ -335,7 +336,7 @@ private slots:
         QVERIFY(setupRig(rig));
         Look look;
         showStreamed(rig, look);
-        QImage img;
+        Image img;
         QVERIFY(renderSettled(rig, img));
         const auto big = rig.control->stats();
         StreamingSettings s = rig.control->settings();
@@ -355,15 +356,15 @@ private slots:
         Rig rig;
         QVERIFY(setupRig(rig));
         showStreamed(rig, Look{});
-        QImage img;
+        Image img;
         QVERIFY(renderSettled(rig, img));
         QVERIFY(rig.bricks->remove(rig.brickHandle));
-        const QImage after = renderOnce(rig);
+        const Image after = renderOnce(rig);
         QVERIFY(!after.isNull());
-        QVERIFY(isBackground(after.pixelColor(64, 64)));
+        QVERIFY(isBackground(test::pixelColor(after, 64, 64)));
         QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
     }
 };
 
-QTEST_MAIN(TstStreaming)
+QTEST_GUILESS_MAIN(TstStreaming)
 #include "tst_streaming.moc"

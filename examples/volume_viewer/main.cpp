@@ -7,11 +7,10 @@
 // Renders a synthetic CT phantom four ways (DVR, MIP, axial and coronal slice) into one
 // PNG and prints a few measurements. Usage: mvx_example_volume_viewer [output.png]
 
-#include <QGuiApplication>
-#include <QImage>
-#include <QPainter>
-
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
+#include <string>
 
 #include <mvx/engine/EngineBuilder.hpp>
 #include <mvx/imaging/Phantom.hpp>
@@ -22,8 +21,7 @@ using namespace mvx;
 
 int main(int argc, char** argv)
 {
-    QGuiApplication app(argc, argv);
-    const QString out = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QStringLiteral("volume_viewer.png");
+    const std::string out = argc > 1 ? argv[1] : "volume_viewer.png";
 
     auto phantom = makeCtPhantom(96, 1.5);
     if (!phantom) {
@@ -48,7 +46,7 @@ int main(int argc, char** argv)
         return 1;
     }
     Engine& engine = *built.value();
-    auto target = OffscreenTarget::create(engine.graphics(), QSize(320, 320));
+    auto target = OffscreenTarget::create(engine.graphics(), Size(320, 320));
     if (!target)
         return 1;
 
@@ -66,9 +64,9 @@ int main(int argc, char** argv)
 
     auto look = [&](Transform t) { scene.setLocalTransform(camera, t); };
     auto render = [&]() {
-        QImage img;
+        Image img;
         RenderOptions opts;
-        opts.readback = [&](QImage i) { img = std::move(i); };
+        opts.readback = [&](Image i) { img = std::move(i); };
         auto r = engine.render(scene, camera, RenderTargetInfo::fromOffscreen(*target.value()), opts);
         if (!r)
             std::fprintf(stderr, "render failed: %s\n", r.error().message.c_str());
@@ -76,7 +74,7 @@ int main(int argc, char** argv)
     };
     auto setup = [&](auto fn) { scene.patchComponent<VolumeComponent>(volume, fn); };
 
-    QImage tiles[4];
+    Image tiles[4];
     const Transform front = Transform::fromTranslation({0, 0, 400});
 
     // 1. DVR, rotated, shaded, bone/soft-tissue transfer function
@@ -119,17 +117,31 @@ int main(int argc, char** argv)
     setup([&](VolumeComponent& v) { v.slice = SlicePlane::alongVoxelAxis(geometry, 1, 0.5); });
     tiles[3] = render();
 
-    QImage sheet(640, 640, QImage::Format_RGBA8888);
-    sheet.fill(Qt::black);
-    QPainter p(&sheet);
-    for (int i = 0; i < 4; ++i)
-        p.drawImage((i % 2) * 320, (i / 2) * 320, tiles[i].convertToFormat(QImage::Format_RGBA8888));
-    p.end();
-    sheet.save(out);
+    // Compose the 2x2 sheet (opaque black where a tile is missing).
+    Image sheet;
+    sheet.format = Image::Format::RGBA8;
+    sheet.width = 640;
+    sheet.height = 640;
+    sheet.data.assign(static_cast<std::size_t>(640) * 640 * 4, 0);
+    for (std::size_t i = 3; i < sheet.data.size(); i += 4)
+        sheet.data[i] = 255;
+    for (int i = 0; i < 4; ++i) {
+        if (tiles[i].isNull())
+            continue;
+        const Image t = tiles[i].toRgba8();
+        const int w = std::min(t.width, 320), h = std::min(t.height, 320);
+        for (int y = 0; y < h; ++y)
+            std::memcpy(sheet.scanLine((i / 2) * 320 + y) + static_cast<std::size_t>((i % 2) * 320) * 4, t.scanLine(y),
+                        static_cast<std::size_t>(w) * 4);
+    }
+    if (!sheet.savePng(out)) {
+        std::fprintf(stderr, "cannot write %s\n", out.c_str());
+        return 1;
+    }
 
     const auto& v = *phantom.value();
     auto bone = sphereStatistics(v, {0.3 * 72, 0, 0}, 10.0);
-    std::printf("saved %s\n", qPrintable(out));
+    std::printf("saved %s\n", out.c_str());
     if (bone)
         std::printf("bone ROI: mean %.0f HU (n=%zu, %.0f mm3)\n", bone.value().mean, bone.value().voxelCount,
                     bone.value().volumeMm3);

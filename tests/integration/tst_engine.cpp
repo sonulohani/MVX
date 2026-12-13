@@ -49,7 +49,7 @@ Result<std::unique_ptr<Engine>> buildEngine(EngineBuilder& b)
 }
 
 /// Camera at (0,0,10) looking down -Z, a 4mm cube at the origin.
-bool setupRig(Rig& rig, EngineBuilder& builder, QSize size = QSize(128, 128), int samples = 1)
+bool setupRig(Rig& rig, EngineBuilder& builder, Size size = Size(128, 128), int samples = 1)
 {
     auto e = buildEngine(builder);
     if (!e) {
@@ -57,7 +57,7 @@ bool setupRig(Rig& rig, EngineBuilder& builder, QSize size = QSize(128, 128), in
         return false;
     }
     rig.engine = std::move(e).value();
-    auto t = OffscreenTarget::create(rig.engine->graphics(), size, QRhiTexture::RGBA8, samples);
+    auto t = OffscreenTarget::create(rig.engine->graphics(), size, rhi::Texture::RGBA8, samples);
     if (!t)
         return false;
     rig.target = std::move(t).value();
@@ -81,40 +81,40 @@ Entity addCube(Rig& rig, const char* name, Entity parent, Vec4f color = {1, 0, 0
     return e;
 }
 
-Result<FrameStats> renderToImage(Rig& rig, QImage& out, const Entity* camera = nullptr)
+Result<FrameStats> renderToImage(Rig& rig, Image& out, const Entity* camera = nullptr)
 {
     RenderOptions opts;
-    opts.readback = [&](QImage img) { out = std::move(img); };
+    opts.readback = [&](Image img) { out = std::move(img); };
     return rig.engine->render(rig.scene, camera ? *camera : rig.camera,
                               RenderTargetInfo::fromOffscreen(*rig.target), opts);
 }
 
-bool isBackground(const QColor& c)
+bool isBackground(const test::Color& c)
 {
     return std::abs(c.redF() - kBackground.x) < 0.02 && std::abs(c.greenF() - kBackground.y) < 0.02 &&
            std::abs(c.blueF() - kBackground.z) < 0.02;
 }
 
 /// Mean x of all non-background pixels (centre of mass), or -1 if none.
-double centroidX(const QImage& img)
+double centroidX(const Image& img)
 {
     double sum = 0;
     int n = 0;
-    for (int y = 0; y < img.height(); ++y)
-        for (int x = 0; x < img.width(); ++x)
-            if (!isBackground(img.pixelColor(x, y))) {
+    for (int y = 0; y < img.height; ++y)
+        for (int x = 0; x < img.width; ++x)
+            if (!isBackground(test::pixelColor(img, x, y))) {
                 sum += x;
                 ++n;
             }
     return n ? sum / n : -1.0;
 }
 
-int coveredPixels(const QImage& img)
+int coveredPixels(const Image& img)
 {
     int n = 0;
-    for (int y = 0; y < img.height(); ++y)
-        for (int x = 0; x < img.width(); ++x)
-            n += isBackground(img.pixelColor(x, y)) ? 0 : 1;
+    for (int y = 0; y < img.height; ++y)
+        for (int x = 0; x < img.width; ++x)
+            n += isBackground(test::pixelColor(img, x, y)) ? 0 : 1;
     return n;
 }
 
@@ -162,12 +162,12 @@ private slots:
         QVERIFY(setupRig(rig, builder));
         const Entity patient = rig.scene.createEntity("Patient");
         const Entity femur = addCube(rig, "Femur", patient);
-        QImage img;
+        Image img;
         auto stats = renderToImage(rig, img);
         QVERIFY2(stats.ok(), stats.ok() ? "" : stats.error().message.c_str());
-        QCOMPARE(img.size(), QSize(128, 128));
-        QVERIFY(isBackground(img.pixelColor(2, 2)));          // corner untouched
-        const QColor centre = img.pixelColor(64, 64);
+        QCOMPARE(img.size(), Size(128, 128));
+        QVERIFY(isBackground(test::pixelColor(img, 2, 2)));          // corner untouched
+        const test::Color centre = test::pixelColor(img, 64, 64);
         QVERIFY(centre.red() > 230 && centre.green() < 90 && centre.blue() < 90); // lit red face
         QCOMPARE(stats.value().passesExecuted, 2u);
         QCOMPARE(stats.value().drawCalls, 1u);
@@ -193,7 +193,7 @@ private slots:
         builder.addRenderer<MeshRenderer>();
         QVERIFY(setupRig(rig, builder));
         const Entity e = addCube(rig, "cube", Entity{});
-        QImage img;
+        Image img;
         auto s1 = renderToImage(rig, img);
         auto s2 = renderToImage(rig, img);
         QVERIFY(s1.ok() && s2.ok());
@@ -227,7 +227,7 @@ private slots:
         QVERIFY(setupRig(rig, builder));
         const Entity p = rig.scene.createEntity("p");
         addCube(rig, "c", p);
-        QImage img;
+        Image img;
         QVERIFY(renderToImage(rig, img).ok());
         QVERIFY(coveredPixels(img) > 500);
         rig.scene.setVisible(p, false);
@@ -250,7 +250,7 @@ private slots:
         builder.addRenderer<MeshRenderer>();
         QVERIFY(setupRig(rig, builder));
         const Entity c = addCube(rig, "c", Entity{}, {1, 1, 1, 1});
-        QImage solid, wire, half;
+        Image solid, wire, half;
         QVERIFY(renderToImage(rig, solid).ok());
         const int solidCount = coveredPixels(solid);
 
@@ -266,9 +266,9 @@ private slots:
         rp.wireframe = false;
         rp.opacity = 0.5f;
         rig.scene.addComponent<RenderPropertiesComponent>(c, rp);
-        QImage blendedImg;
+        Image blendedImg;
         QVERIFY(renderToImage(rig, blendedImg).ok());
-        const QColor solidC = solid.pixelColor(64, 64), blended = blendedImg.pixelColor(64, 64);
+        const test::Color solidC = test::pixelColor(solid, 64, 64), blended = test::pixelColor(blendedImg, 64, 64);
         QVERIFY(!isBackground(blended));
         QVERIFY(blended.red() < solidC.red() - 40); // darker: mixed with the dark background
         QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
@@ -285,9 +285,9 @@ private slots:
         const Entity near = addCube(rig, "near", Entity{}, {0, 1, 0, 1});
         rig.scene.setLocalTransform(near, Transform::fromTranslation({0, 0, 3}));
         addCube(rig, "far", Entity{}, {1, 0, 0, 1});
-        QImage img;
+        Image img;
         QVERIFY(renderToImage(rig, img).ok());
-        const QColor c = img.pixelColor(64, 64);
+        const test::Color c = test::pixelColor(img, 64, 64);
         QVERIFY(c.green() > 200 && c.red() < 90); // depth test: nearer cube wins regardless of submission order
     }
 
@@ -305,18 +305,18 @@ private slots:
         const Entity lm = rig.scene.createEntity("Landmark"); // application-defined component
         rig.scene.addComponent<consumer::LandmarkComponent>(lm, consumer::LandmarkComponent{1.0f, {1, 1, 0, 1}});
         rig.scene.setLocalTransform(lm, Transform::fromTranslation({0, 0, 3})); // in front of the cube's face
-        QImage img;
+        Image img;
         auto stats = renderToImage(rig, img);
         QVERIFY2(stats.ok(), stats.ok() ? "" : stats.error().message.c_str());
         QCOMPARE(stats.value().passesExecuted, 3u); // opaque, transparent, application overlay pass
         QCOMPARE(stats.value().drawCalls, 2u);      // mesh + landmark
-        const QColor c = img.pixelColor(64, 64);
+        const test::Color c = test::pixelColor(img, 64, 64);
         QVERIFY(c.red() > 230 && c.green() > 230 && c.blue() < 60); // yellow landmark over the red cube
 
         // Hidden landmark => extractor skips it.
         rig.scene.setVisible(lm, false);
         QVERIFY(renderToImage(rig, img).ok());
-        QVERIFY(img.pixelColor(64, 64).green() < 120);
+        QVERIFY(test::pixelColor(img, 64, 64).green() < 120);
         QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
     }
 
@@ -331,7 +331,7 @@ private slots:
         QVERIFY(setupRig(rig, builder));
         const Entity lm = rig.scene.createEntity("Landmark");
         rig.scene.addComponent<consumer::LandmarkComponent>(lm, consumer::LandmarkComponent{});
-        QImage img;
+        Image img;
         QVERIFY(renderToImage(rig, img).ok());
         QCOMPARE(coveredPixels(img), 0);
     }
@@ -345,7 +345,7 @@ private slots:
         builder.addRenderer<MeshRenderer>();
         QVERIFY(setupRig(rig, builder));
         addCube(rig, "c", Entity{});
-        QImage img;
+        Image img;
         QVERIFY(renderToImage(rig, img).ok());
         QVERIFY(coveredPixels(img) > 500);
 
@@ -395,7 +395,7 @@ private slots:
         QVERIFY(setupRig(rig, builder));
         const Entity routed = addCube(rig, "routed", Entity{});
         rig.scene.addComponent<RendererOverrideComponent>(routed, RendererOverrideComponent{RendererId::fromName("test.counting")});
-        QImage img;
+        Image img;
         CountingRenderer::rendered = CountingRenderer::prepared = 0;
         auto stats = renderToImage(rig, img);
         QVERIFY(stats.ok());
@@ -423,35 +423,35 @@ private slots:
         const Entity cam2 = rig.scene.createEntity("Camera2");
         rig.scene.addComponent<CameraComponent>(cam2, CameraComponent{});
         rig.scene.setLocalTransform(cam2, Transform::fromTranslation({0, 0, 20}));
-        auto t2 = OffscreenTarget::create(rig.engine->graphics(), QSize(64, 64));
+        auto t2 = OffscreenTarget::create(rig.engine->graphics(), Size(64, 64));
         QVERIFY(t2.ok());
 
-        QImage a, b;
+        Image a, b;
         QVERIFY(renderToImage(rig, a).ok());
         RenderOptions opts;
-        opts.readback = [&](QImage i) { b = std::move(i); };
+        opts.readback = [&](Image i) { b = std::move(i); };
         auto stats = rig.engine->render(rig.scene, cam2, RenderTargetInfo::fromOffscreen(*t2.value()), opts);
         QVERIFY(stats.ok());
         QCOMPARE(stats.value().meshUploads, 0u);                   // second view reuses the GPU mesh
         QCOMPARE(rig.engine->gpuMeshes().residentCount(), std::size_t{1});
-        QCOMPARE(b.size(), QSize(64, 64));
-        QVERIFY(coveredPixels(a) / double(a.width() * a.height()) >
-                coveredPixels(b) / double(b.width() * b.height())); // farther camera => smaller cube
+        QCOMPARE(b.size(), Size(64, 64));
+        QVERIFY(coveredPixels(a) / double(a.width * a.height) >
+                coveredPixels(b) / double(b.width * b.height)); // farther camera => smaller cube
     }
 
-    void borrowedContextIsNotDestroyedByTheEngine()
+    void adoptedContextIsNotDestroyedByTheEngine()
     {
         MVX_CONTEXT_OR_SKIP(host);
-        QRhi* hostRhi = host->rhi();
-        QImage img;
+        rhi::Device* hostRhi = host->rhi();
+        Image img;
         {
             EngineBuilder builder;
-            builder.useExternalContext(hostRhi).addRenderer<MeshRenderer>();
+            builder.useExternalContext(test::nativeHandles(*host)).addRenderer<MeshRenderer>();
             auto e = buildEngine(builder);
             QVERIFY2(e.ok(), e.ok() ? "" : e.error().message.c_str());
             auto engine = std::move(e).value();
             QVERIFY(!engine->graphics().ownsDevice());
-            auto target = OffscreenTarget::create(engine->graphics(), QSize(64, 64));
+            auto target = OffscreenTarget::create(engine->graphics(), Size(64, 64));
             QVERIFY(target.ok());
             Scene scene;
             const Entity cam = scene.createEntity("cam");
@@ -461,11 +461,11 @@ private slots:
             const Entity c = scene.createEntity("c");
             scene.addComponent<MeshComponent>(c, MeshComponent{mesh});
             RenderOptions o;
-            o.readback = [&](QImage i) { img = std::move(i); };
+            o.readback = [&](Image i) { img = std::move(i); };
             QVERIFY(engine->render(scene, cam, RenderTargetInfo::fromOffscreen(*target.value()), o).ok());
             QVERIFY(coveredPixels(img) > 100);
         } // engine + its target destroyed; the host device must survive
-        auto buf = adopt(hostRhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, 64));
+        auto buf = adopt(hostRhi->newBuffer(rhi::Buffer::Immutable, rhi::Buffer::VertexBuffer, 64));
         QVERIFY(buf->create());
         QCOMPARE((qulonglong)host->validationMessageCount(), (qulonglong)0);
     }
@@ -482,11 +482,11 @@ private slots:
         QVERIFY(setupRig(b, bb));
         addCube(a, "c", Entity{}, {1, 0, 0, 1});
         addCube(b, "c", Entity{}, {0, 0, 1, 1});
-        QImage ia, ib;
+        Image ia, ib;
         QVERIFY(renderToImage(a, ia).ok());
         QVERIFY(renderToImage(b, ib).ok());
-        QVERIFY(ia.pixelColor(64, 64).red() > 200);
-        QVERIFY(ib.pixelColor(64, 64).blue() > 200);
+        QVERIFY(test::pixelColor(ia, 64, 64).red() > 200);
+        QVERIFY(test::pixelColor(ib, 64, 64).blue() > 200);
         QVERIFY(a.engine->graphics().rhi() != b.engine->graphics().rhi());
     }
 
@@ -499,7 +499,7 @@ private slots:
         builder.addRenderer<MeshRenderer>();
         QVERIFY(setupRig(rig, builder));
         addCube(rig, "c", Entity{});
-        QImage img;
+        Image img;
         QVERIFY(renderToImage(rig, img).ok());
         rig.engine->releaseGpuResources();
         QCOMPARE(rig.engine->gpuMeshes().residentCount(), std::size_t{0});
@@ -520,7 +520,7 @@ private slots:
         EngineBuilder builder;
         builder.addRenderer<MeshRenderer>();
         QVERIFY(setupRig(rig, builder));
-        QImage img;
+        Image img;
         const Entity notACamera = rig.scene.createEntity("x");
         auto r = renderToImage(rig, img, &notACamera);
         QVERIFY(!r.ok());
@@ -537,28 +537,28 @@ private slots:
         builder.addRenderer<MeshRenderer>();
         QVERIFY(setupRig(rig, builder));
         const Entity cube = addCube(rig, "Cube", {}, {0.2f, 0.4f, 0.8f, 1});
-        QImage lit, unlit, normals;
+        Image lit, unlit, normals;
         QVERIFY(renderToImage(rig, lit).ok());
         auto setShading = [&](ShadingModel sm) {
             QVERIFY(rig.scene.patchComponent<MaterialComponent>(cube, [&](MaterialComponent& m) { m.shading = sm; }));
         };
         setShading(ShadingModel::Unlit);
         QVERIFY(renderToImage(rig, unlit).ok());
-        const QColor u = unlit.pixelColor(64, 64);
+        const test::Color u = test::pixelColor(unlit, 64, 64);
         QVERIFY(std::abs(u.redF() - 0.2) < 0.02 && std::abs(u.greenF() - 0.4) < 0.02 && std::abs(u.blueF() - 0.8) < 0.02);
-        const QColor l = lit.pixelColor(64, 64);
+        const test::Color l = test::pixelColor(lit, 64, 64);
         QVERIFY2(l != u, "lit and unlit must differ");
 
         setShading(ShadingModel::Normals);
         QVERIFY(renderToImage(rig, normals).ok());
-        const QColor n = normals.pixelColor(64, 64); // the +Z face looks at the camera: (0,0,1) -> (0.5,0.5,1)
+        const test::Color n = test::pixelColor(normals, 64, 64); // the +Z face looks at the camera: (0,0,1) -> (0.5,0.5,1)
         QVERIFY(std::abs(n.redF() - 0.5) < 0.03 && std::abs(n.greenF() - 0.5) < 0.03 && n.blueF() > 0.95);
 
         setShading(ShadingModel::Flat);
-        QImage flat;
+        Image flat;
         QVERIFY(renderToImage(rig, flat).ok());
         QVERIFY(coveredPixels(flat) > 500);
-        QVERIFY(flat.pixelColor(64, 64).blue() > 100);
+        QVERIFY(test::pixelColor(flat, 64, 64).blue() > 100);
         QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
     }
 
@@ -571,14 +571,14 @@ private slots:
         builder.addRenderer<MeshRenderer>();
         QVERIFY(setupRig(rig, builder));
         addCube(rig, "Cube", {});
-        QImage full, clipped, empty;
+        Image full, clipped, empty;
         QVERIFY(renderToImage(rig, full).ok());
         const double cx = centroidX(full);
 
         // keep x >= 0: the left half of the cube disappears, the centroid moves right
         RenderOptions opts;
         opts.clipPlanes.push_back({{1, 0, 0}, 0.0f});
-        opts.readback = [&](QImage i) { clipped = std::move(i); };
+        opts.readback = [&](Image i) { clipped = std::move(i); };
         QVERIFY(rig.engine->render(rig.scene, rig.camera, RenderTargetInfo::fromOffscreen(*rig.target), opts).ok());
         QVERIFY(coveredPixels(clipped) < coveredPixels(full) * 0.6);
         QVERIFY(coveredPixels(clipped) > coveredPixels(full) * 0.4);
@@ -586,7 +586,7 @@ private slots:
 
         // a plane that excludes everything
         opts.clipPlanes = {{{0, 0, 1}, -100.0f}};
-        opts.readback = [&](QImage i) { empty = std::move(i); };
+        opts.readback = [&](Image i) { empty = std::move(i); };
         QVERIFY(rig.engine->render(rig.scene, rig.camera, RenderTargetInfo::fromOffscreen(*rig.target), opts).ok());
         QCOMPARE(coveredPixels(empty), 0);
         QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
@@ -595,16 +595,16 @@ private slots:
     void multisampledTargetResolvesAcrossPasses()
     {
         MVX_CONTEXT_OR_SKIP(probe);
-        const bool has4 = probe->rhi()->supportedSampleCounts().contains(4);
+        const bool has4 = test::supportsSamples(probe->rhi(), 4);
         probe.reset();
         if (!has4)
             QSKIP("4x MSAA is not supported by this device");
 
-        auto edgePixels = [](const QImage& img) { // pixels that are neither background nor the solid red
+        auto edgePixels = [](const Image& img) { // pixels that are neither background nor the solid red
             int n = 0;
-            for (int y = 0; y < img.height(); ++y)
-                for (int x = 0; x < img.width(); ++x) {
-                    const QColor c = img.pixelColor(x, y);
+            for (int y = 0; y < img.height; ++y)
+                for (int x = 0; x < img.width; ++x) {
+                    const test::Color c = test::pixelColor(img, x, y);
                     if (!isBackground(c) && !(c.red() > 250 && c.green() < 5 && c.blue() < 5))
                         ++n;
                 }
@@ -619,7 +619,7 @@ private slots:
             rig.scene.setLocalTransform(e, t);
         };
 
-        QImage plain, msaa;
+        Image plain, msaa;
         {
             Rig rig;
             EngineBuilder builder;
@@ -632,7 +632,7 @@ private slots:
             Rig rig;
             EngineBuilder builder;
             builder.addRenderer<MeshRenderer>();
-            QVERIFY(setupRig(rig, builder, QSize(128, 128), 4));
+            QVERIFY(setupRig(rig, builder, Size(128, 128), 4));
             QCOMPARE(rig.target->sampleCount(), 4);
             scene(rig);
             // a transparent cube in the second (load) pass must still blend over the opaque one
@@ -645,7 +645,7 @@ private slots:
             auto stats = renderToImage(rig, msaa);
             QVERIFY2(stats.ok(), stats.ok() ? "" : stats.error().message.c_str());
             QCOMPARE(stats.value().drawCalls, 2u);
-            const QColor c = msaa.pixelColor(64, 64); // 50% green over red
+            const test::Color c = test::pixelColor(msaa, 64, 64); // 50% green over red
             QVERIFY(c.red() > 100 && c.red() < 160 && c.green() > 100 && c.green() < 160);
             QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
         }
@@ -655,9 +655,9 @@ private slots:
         Rig rig;
         EngineBuilder builder;
         builder.addRenderer<MeshRenderer>();
-        QVERIFY(setupRig(rig, builder, QSize(128, 128), 4));
+        QVERIFY(setupRig(rig, builder, Size(128, 128), 4));
         scene(rig);
-        QImage smooth;
+        Image smooth;
         QVERIFY(renderToImage(rig, smooth).ok());
         QVERIFY2(edgePixels(smooth) > 40, "MSAA should produce blended edge pixels");
         QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
@@ -680,8 +680,8 @@ private slots:
 
         auto pick = [&](int x, int y, std::uint32_t layers = 0xFFFFFFFFu, std::vector<ClipPlane> clip = {}) {
             PickOptions o;
-            o.viewport = QSize(128, 128);
-            o.pixel = QPoint(x, y);
+            o.viewport = Size(128, 128);
+            o.pixel = Point(x, y);
             o.layerMask = layers;
             o.clipPlanes = std::move(clip);
             auto r = rig.engine->pick(rig.engine->extract(rig.scene), rig.camera, o);
@@ -698,8 +698,8 @@ private slots:
         // the hit point comes from the GPU: on the camera-facing face (z = 2) of the picked cube
         {
             PickOptions o;
-            o.viewport = QSize(128, 128);
-            o.pixel = QPoint(30, 64);
+            o.viewport = Size(128, 128);
+            o.pixel = Point(30, 64);
             auto p = rig.engine->pickPoint(rig.engine->extract(rig.scene), rig.camera, o);
             QVERIFY(p.ok() && p.value().has_value());
             QCOMPARE(p.value()->entity, a);
@@ -707,7 +707,7 @@ private slots:
             QVERIFY(p.value()->position.x > -4.5 && p.value()->position.x < -0.5);
             QVERIFY(std::abs(p.value()->position.y) < 2.0);
             // the same pixel of a mirrored scene lands on the other side
-            o.pixel = QPoint(100, 64);
+            o.pixel = Point(100, 64);
             p = rig.engine->pickPoint(rig.engine->extract(rig.scene), rig.camera, o);
             QVERIFY(p.ok() && p.value().has_value());
             QVERIFY(p.value()->position.x > 0.5 && p.value()->position.x < 4.5);
@@ -739,10 +739,10 @@ private slots:
         QCOMPARE(*r.value(), b);
 
         // what is picked is what is rendered
-        QImage img;
+        Image img;
         QVERIFY(renderToImage(rig, img).ok());
-        QVERIFY(!isBackground(img.pixelColor(64, 30)));
-        QVERIFY(!isBackground(img.pixelColor(64, 100)));
+        QVERIFY(!isBackground(test::pixelColor(img, 64, 30)));
+        QVERIFY(!isBackground(test::pixelColor(img, 64, 100)));
         QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
     }
 
@@ -770,29 +770,29 @@ private slots:
         const Entity red = unlit("Red", {1, 0, 0, 1}, 0.5f, 2);
         const Entity green = unlit("Green", {0, 1, 0, 1}, 0.5f, 0);
 
-        QImage img;
+        Image img;
         auto stats = renderToImage(rig, img);
         QVERIFY2(stats.ok(), stats.ok() ? "" : stats.error().message.c_str());
         QCOMPARE(stats.value().passesExecuted, 4u);
         // coverage 1 - 0.5*0.5 = 0.75, average colour (0.5, 0.5, 0), over the blue wall
-        auto near = [](const QColor& c, double r, double g, double b) {
+        auto near = [](const test::Color& c, double r, double g, double b) {
             return std::abs(c.redF() - r) < 0.05 && std::abs(c.greenF() - g) < 0.05 && std::abs(c.blueF() - b) < 0.05;
         };
-        QColor c = img.pixelColor(64, 64);
+        test::Color c = test::pixelColor(img, 64, 64);
         QVERIFY2(near(c, 0.375, 0.375, 0.25), qPrintable(c.name()));
 
         // swapping the depth order does not change the result
         rig.scene.setLocalTransform(red, Transform::fromTranslation({0, 0, 0}));
         rig.scene.setLocalTransform(green, Transform::fromTranslation({0, 0, 2}));
         QVERIFY(renderToImage(rig, img).ok());
-        c = img.pixelColor(64, 64);
+        c = test::pixelColor(img, 64, 64);
         QVERIFY2(near(c, 0.375, 0.375, 0.25), qPrintable(c.name()));
 
         // translucent geometry behind opaque geometry stays hidden (depth is tested)
         rig.scene.setLocalTransform(red, Transform::fromTranslation({0, 0, -10}));
         rig.scene.setLocalTransform(green, Transform::fromTranslation({40, 0, 0}));
         QVERIFY(renderToImage(rig, img).ok());
-        c = img.pixelColor(64, 64);
+        c = test::pixelColor(img, 64, 64);
         QVERIFY2(near(c, 0, 0, 1), qPrintable(c.name()));
         QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
     }
@@ -824,12 +824,12 @@ private slots:
             cube("Mid", {1, 1, 0, 1}, 0.4f, 0);
             cube("Near", {1, 0, 0, 1}, 0.5f, 5);
         };
-        auto centre = [](Rig& rig, QImage& img) {
+        auto centre = [](Rig& rig, Image& img) {
             QVERIFY(renderToImage(rig, img).ok());
             QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
         };
 
-        QImage sorted, peeled, twoLayers;
+        Image sorted, peeled, twoLayers;
         {
             Rig rig;
             EngineBuilder builder;
@@ -846,7 +846,7 @@ private slots:
             builder.addRenderer<MeshRenderer>();
             QVERIFY(setupRig(rig, builder));
             build(rig);
-            QImage img;
+            Image img;
             auto stats = renderToImage(rig, img);
             QVERIFY2(stats.ok(), stats.ok() ? "" : stats.error().message.c_str());
             QCOMPARE(stats.value().passesExecuted, 3u);
@@ -854,11 +854,11 @@ private slots:
             peeled = img;
             QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
         }
-        auto close = [](const QColor& a, const QColor& b, int tol) {
+        auto close = [](const test::Color& a, const test::Color& b, int tol) {
             return std::abs(a.red() - b.red()) <= tol && std::abs(a.green() - b.green()) <= tol &&
                    std::abs(a.blue() - b.blue()) <= tol;
         };
-        const QColor s = sorted.pixelColor(64, 64), p = peeled.pixelColor(64, 64);
+        const test::Color s = test::pixelColor(sorted, 64, 64), p = test::pixelColor(peeled, 64, 64);
         QVERIFY2(close(s, p, 4), qPrintable(s.name() + " vs " + p.name()));
 
         // with two layers the farthest translucent cube is dropped: the pixel changes
@@ -871,13 +871,13 @@ private slots:
             build(rig);
             centre(rig, twoLayers);
         }
-        QVERIFY(!close(s, twoLayers.pixelColor(64, 64), 10));
+        QVERIFY(!close(s, test::pixelColor(twoLayers, 64, 64), 10));
     }
 
     void depthPeelingFallsBackToSortedOnMultisampledTargets()
     {
         MVX_CONTEXT_OR_SKIP(probe);
-        const bool has4 = probe->rhi()->supportedSampleCounts().contains(4);
+        const bool has4 = test::supportsSamples(probe->rhi(), 4);
         probe.reset();
         if (!has4)
             QSKIP("4x MSAA is not supported by this device");
@@ -886,10 +886,10 @@ private slots:
         Rig rig;
         EngineBuilder builder;
         builder.addRenderer<MeshRenderer>();
-        QVERIFY(setupRig(rig, builder, QSize(128, 128), 4));
+        QVERIFY(setupRig(rig, builder, Size(128, 128), 4));
         const Entity e = addCube(rig, "Glass", {}, {1, 0, 0, 1});
         rig.scene.patchComponent<MaterialComponent>(e, [](MaterialComponent& m) { m.opacity = 0.5f; });
-        QImage img;
+        Image img;
         auto stats = renderToImage(rig, img);
         QVERIFY2(stats.ok(), stats.ok() ? "" : stats.error().message.c_str());
         QCOMPARE(stats.value().drawCalls, 1u);                 // drawn once by the sorted transparent pass
@@ -898,5 +898,5 @@ private slots:
     }
 };
 
-QTEST_MAIN(TstEngine)
+QTEST_GUILESS_MAIN(TstEngine)
 #include "tst_engine.moc"

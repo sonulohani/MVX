@@ -47,7 +47,7 @@ bool setupRig(Rig& rig, int samples = 1)
         return false;
     }
     rig.engine = std::move(e).value();
-    auto t = OffscreenTarget::create(rig.engine->graphics(), QSize(128, 128), QRhiTexture::RGBA8, samples);
+    auto t = OffscreenTarget::create(rig.engine->graphics(), Size(128, 128), rhi::Texture::RGBA8, samples);
     if (!t)
         return false;
     rig.target = std::move(t).value();
@@ -80,19 +80,19 @@ void configure(Rig& rig, const std::function<void(VolumeComponent&)>& fn)
     rig.scene.patchComponent<VolumeComponent>(rig.volumeEntity, fn);
 }
 
-Result<FrameStats> renderTo(Rig& rig, QImage& out)
+Result<FrameStats> renderTo(Rig& rig, Image& out)
 {
     RenderOptions opts;
-    opts.readback = [&](QImage img) { out = std::move(img); };
+    opts.readback = [&](Image img) { out = std::move(img); };
     return rig.engine->render(rig.scene, rig.camera, RenderTargetInfo::fromOffscreen(*rig.target), opts);
 }
 
-int gray(const QImage& img, double xMm, double yMm = 0.0)
+int gray(const Image& img, double xMm, double yMm = 0.0)
 {
-    return img.pixelColor(static_cast<int>(64 + 0.8 * xMm), static_cast<int>(64 - 0.8 * yMm)).red();
+    return test::pixelColor(img, static_cast<int>(64 + 0.8 * xMm), static_cast<int>(64 - 0.8 * yMm)).red();
 }
 
-bool isBackground(const QColor& c)
+bool isBackground(const test::Color& c)
 {
     return std::abs(c.redF() - 0.08) < 0.02 && std::abs(c.greenF() - 0.09) < 0.02 && std::abs(c.blueF() - 0.11) < 0.02;
 }
@@ -112,14 +112,14 @@ private slots:
             v.mode = VolumeRenderMode::Mip;
             v.transferFunction = TransferFunction::opaqueGrayscale();
         });
-        QImage img;
+        Image img;
         auto stats = renderTo(rig, img);
         QVERIFY2(stats.ok(), stats.ok() ? "" : stats.error().message.c_str());
         QCOMPARE(stats.value().drawCalls, 1u);
         QVERIFY(gray(img, 19) > 250);                      // bone sphere: above the window
         QVERIFY(std::abs(gray(img, -19) - 128) < 8);       // cavity ray still crosses tissue: 40 HU -> 0.5
         QVERIFY(std::abs(gray(img, 0) - 128) < 8);
-        QVERIFY(isBackground(img.pixelColor(2, 2)));       // outside the box
+        QVERIFY(isBackground(test::pixelColor(img, 2, 2)));       // outside the box
         QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
     }
 
@@ -135,7 +135,7 @@ private slots:
             v.transferFunction = TransferFunction::opaqueGrayscale();
             v.slice = SlicePlane::alongVoxelAxis(geometry, 2, 0.5); // z = 0 (axial)
         });
-        QImage axial;
+        Image axial;
         QVERIFY(renderTo(rig, axial).ok());
         QVERIFY(gray(axial, 19) > 250);          // bone
         QVERIFY(gray(axial, -19) < 5);           // lung cavity (-700 HU) is below the window
@@ -143,7 +143,7 @@ private slots:
 
         // moving the plane out of the bone sphere (radius 16 mm around x = 19) hides it
         configure(rig, [&](VolumeComponent& v) { v.slice.point = {0, 0, 40}; });
-        QImage off;
+        Image off;
         QVERIFY(renderTo(rig, off).ok());
         QVERIFY(gray(off, 19) < 140 && gray(off, 19) > 110); // tissue only
 
@@ -152,7 +152,7 @@ private slots:
             v.slice.point = {0, 0, 0};
             v.window = WindowLevel::bone();
         });
-        QImage bone;
+        Image bone;
         QVERIFY(renderTo(rig, bone).ok());
         QVERIFY(std::abs(gray(bone, 0) - 69) < 8); // (40 + 500) / 2000 = 0.27
 
@@ -162,7 +162,7 @@ private slots:
             v.window = WindowLevel::softTissue();
             v.slice = SlicePlane::alongVoxelAxis(geometry, 1, 0.5);
         });
-        QImage coronal;
+        Image coronal;
         QVERIFY(renderTo(rig, coronal).ok());
         QVERIFY(gray(coronal, 19) > 250);
         QVERIFY(gray(coronal, -19) < 5);
@@ -181,12 +181,12 @@ private slots:
         });
         // the entity's world transform maps patient space to world: shift by +30 mm in x
         rig.scene.setLocalTransform(rig.volumeEntity, Transform::fromTranslation({30, 0, 0}));
-        QImage img;
+        Image img;
         QVERIFY(renderTo(rig, img).ok());
         QVERIFY(gray(img, 30 + 19) > 250);                // the bone sphere moved with it
         QVERIFY(gray(img, 19) < 200);                     // and left its old place (tissue 128)
-        QVERIFY(isBackground(img.pixelColor(static_cast<int>(64 - 0.8 * 40), 64)));   // left of the shifted box (-34 mm)
-        QVERIFY(!isBackground(img.pixelColor(static_cast<int>(64 - 0.8 * 25), 64))); // inside it
+        QVERIFY(isBackground(test::pixelColor(img, static_cast<int>(64 - 0.8 * 40), 64)));   // left of the shifted box (-34 mm)
+        QVERIFY(!isBackground(test::pixelColor(img, static_cast<int>(64 - 0.8 * 25), 64))); // inside it
     }
 
     void dvrAccumulatesOpacityAndRespectsTheTransferFunction()
@@ -201,21 +201,21 @@ private slots:
             // only dense material (bone) is visible
             v.transferFunction = TransferFunction({{0.0, {1, 0, 0, 0}}, {0.5, {1, 0, 0, 0}}, {0.6, {1, 0.2f, 0, 1}}, {1.0, {1, 1, 0, 1}}});
         });
-        QImage img;
+        Image img;
         QVERIFY(renderTo(rig, img).ok());
-        const QColor boneColor = img.pixelColor(static_cast<int>(64 + 0.8 * 19), 64);
+        const test::Color boneColor = test::pixelColor(img, static_cast<int>(64 + 0.8 * 19), 64);
         QVERIFY2(boneColor.red() > 200 && boneColor.blue() < 40, qPrintable(boneColor.name()));
-        QVERIFY(isBackground(img.pixelColor(static_cast<int>(64 - 0.8 * 19), 64))); // tissue and cavity are transparent
-        QVERIFY(isBackground(img.pixelColor(64, 64)));
+        QVERIFY(isBackground(test::pixelColor(img, static_cast<int>(64 - 0.8 * 19), 64))); // tissue and cavity are transparent
+        QVERIFY(isBackground(test::pixelColor(img, 64, 64)));
 
         // shading and a lower opacity scale stay valid and change the image
         configure(rig, [](VolumeComponent& v) {
             v.shaded = true;
             v.opacityScale = 0.3f;
         });
-        QImage shaded;
+        Image shaded;
         QVERIFY(renderTo(rig, shaded).ok());
-        QVERIFY(shaded != img);
+        QVERIFY(!test::sameImage(shaded, img));
         QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
     }
 
@@ -226,7 +226,7 @@ private slots:
         Rig rig;
         QVERIFY(setupRig(rig));
         configure(rig, [](VolumeComponent& v) { v.mode = VolumeRenderMode::Mip; });
-        QImage img;
+        Image img;
         for (int i = 0; i < 3; ++i)
             QVERIFY(renderTo(rig, img).ok());
         QCOMPARE(rig.renderer->textureUploads(), 1ull);
@@ -242,7 +242,7 @@ private slots:
         auto stats = renderTo(rig, img);
         QVERIFY(stats.ok());
         QCOMPARE(stats.value().drawCalls, 0u);
-        QVERIFY(isBackground(img.pixelColor(64, 64)));
+        QVERIFY(isBackground(test::pixelColor(img, 64, 64)));
     }
 
     void volumesOverTheLimitAreDownsampledAndStillPlacedCorrectly()
@@ -256,7 +256,7 @@ private slots:
             v.mode = VolumeRenderMode::Mip;
             v.transferFunction = TransferFunction::opaqueGrayscale();
         });
-        QImage img;
+        Image img;
         auto stats = renderTo(rig, img);
         QVERIFY2(stats.ok(), stats.ok() ? "" : stats.error().message.c_str());
         QCOMPARE(rig.renderer->downsampleFactor(rig.handle), 2);
@@ -264,9 +264,9 @@ private slots:
         // same picture as the full-resolution case: bone sphere bright, cavity ray still tissue, box in place
         QVERIFY(gray(img, 19) > 240);
         QVERIFY(std::abs(gray(img, -19) - 128) < 12);
-        QVERIFY(isBackground(img.pixelColor(2, 2)));
-        QVERIFY(!isBackground(img.pixelColor(64 + 50, 64)));   // inside the 128 mm box (+-51 px)
-        QVERIFY(isBackground(img.pixelColor(64 + 56, 64)));    // outside it
+        QVERIFY(isBackground(test::pixelColor(img, 2, 2)));
+        QVERIFY(!isBackground(test::pixelColor(img, 64 + 50, 64)));   // inside the 128 mm box (+-51 px)
+        QVERIFY(isBackground(test::pixelColor(img, 64 + 56, 64)));    // outside it
         QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
     }
 
@@ -278,7 +278,7 @@ private slots:
         QVERIFY(setupRig(rig));
         const auto bytes = rig.library->volume(rig.handle)->byteSize();
         rig.renderer->setMaxTextureBytes(bytes / 4); // forces at least 2x (8x fewer voxels)
-        QImage img;
+        Image img;
         QVERIFY(renderTo(rig, img).ok());
         QVERIFY(rig.renderer->downsampleFactor(rig.handle) >= 2);
     }
@@ -294,16 +294,16 @@ private slots:
             v.transferFunction = TransferFunction::opaqueGrayscale();
         });
         rig.scene.setLocalTransform(rig.camera, Transform::fromTranslation({0, 0, 10})); // inside the 128 mm box
-        QImage img;
+        Image img;
         QVERIFY(renderTo(rig, img).ok());
-        QVERIFY(std::abs(img.pixelColor(64, 64).red() - 128) < 10); // tissue ahead of the eye
+        QVERIFY(std::abs(test::pixelColor(img, 64, 64).red() - 128) < 10); // tissue ahead of the eye
         QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
     }
 
     void multisampledTargetsWork()
     {
         MVX_CONTEXT_OR_SKIP(probe);
-        const bool has4 = probe->rhi()->supportedSampleCounts().contains(4);
+        const bool has4 = test::supportsSamples(probe->rhi(), 4);
         probe.reset();
         if (!has4)
             QSKIP("4x MSAA is not supported by this device");
@@ -313,7 +313,7 @@ private slots:
             v.mode = VolumeRenderMode::Mip;
             v.transferFunction = TransferFunction::opaqueGrayscale();
         });
-        QImage img;
+        Image img;
         auto stats = renderTo(rig, img);
         QVERIFY2(stats.ok(), stats.ok() ? "" : stats.error().message.c_str());
         QVERIFY(gray(img, 19) > 250);
@@ -321,5 +321,5 @@ private slots:
     }
 };
 
-QTEST_MAIN(TstVolume)
+QTEST_GUILESS_MAIN(TstVolume)
 #include "tst_volume.moc"

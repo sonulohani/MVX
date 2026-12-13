@@ -46,7 +46,7 @@ void GpuMeshCache::beginFrame(std::uint64_t frameIndex)
     }
 }
 
-const GpuMesh* GpuMeshCache::acquire(MeshHandle handle, QRhiResourceUpdateBatch* updates)
+const GpuMesh* GpuMeshCache::acquire(MeshHandle handle, rhi::ResourceUpdateBatch* updates)
 {
     if (!m_provider || !handle.isValid())
         return nullptr;
@@ -82,12 +82,12 @@ const GpuMesh* GpuMeshCache::acquire(MeshHandle handle, QRhiResourceUpdateBatch*
         std::memcpy(&vertices[i * 6], &cpu->positions[i], sizeof(Vec3f));
         std::memcpy(&vertices[i * 6 + 3], &(*nrm)[i], sizeof(Vec3f));
     }
-    const auto vbytes = static_cast<quint32>(vertices.size() * sizeof(float));
-    const auto ibytes = static_cast<quint32>(cpu->indices.size() * sizeof(std::uint32_t));
+    const auto vbytes = static_cast<std::uint32_t>(vertices.size() * sizeof(float));
+    const auto ibytes = static_cast<std::uint32_t>(cpu->indices.size() * sizeof(std::uint32_t));
 
-    QRhi* rhi = m_graphics.rhi();
-    auto vb = adopt(rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, vbytes));
-    auto ib = adopt(rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::IndexBuffer, ibytes));
+    rhi::Device* rhi = m_graphics.rhi();
+    auto vb = adopt(rhi->newBuffer(rhi::Buffer::Immutable, rhi::Buffer::VertexBuffer, vbytes));
+    auto ib = adopt(rhi->newBuffer(rhi::Buffer::Immutable, rhi::Buffer::IndexBuffer, ibytes));
     if (!vb->create() || !ib->create()) {
         m_log.error("GPU buffer creation failed for a mesh");
         return nullptr;

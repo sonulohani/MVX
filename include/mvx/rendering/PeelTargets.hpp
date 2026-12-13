@@ -9,7 +9,7 @@
 #include <memory>
 #include <vector>
 
-#include <QSize>
+#include <mvx/core/Geometry2D.hpp>
 
 #include <mvx/core/Result.hpp>
 #include <mvx/graphics/GpuResources.hpp>
@@ -30,45 +30,45 @@ public:
     static constexpr int kMaxLayers = 8;
 
     /// `opaqueDepth`: the view's single-sampled depth texture (D32F), same size.
-    [[nodiscard]] static Result<std::unique_ptr<PeelTargets>> create(GraphicsContext& graphics, QSize size,
-                                                                     QRhiTexture* opaqueDepth, int layers);
+    [[nodiscard]] static Result<std::unique_ptr<PeelTargets>> create(GraphicsContext& graphics, Size size,
+                                                                     rhi::Texture* opaqueDepth, int layers);
     ~PeelTargets();
     PeelTargets(const PeelTargets&) = delete;
     PeelTargets& operator=(const PeelTargets&) = delete;
 
-    [[nodiscard]] QSize size() const noexcept { return m_size; }
+    [[nodiscard]] Size size() const noexcept { return m_size; }
     [[nodiscard]] int layers() const noexcept { return static_cast<int>(m_layers.size()); }
-    [[nodiscard]] QRhiTexture* opaqueDepth() const noexcept { return m_opaqueDepth; }
-    [[nodiscard]] QRhiTexture* depthTexture(int parity) const noexcept { return m_depth[parity & 1].get(); }
-    [[nodiscard]] QRhiTexture* colorImage(int layer) const { return m_layers[static_cast<std::size_t>(layer)].color.get(); }
-    [[nodiscard]] QRhiTextureRenderTarget* renderTarget(int layer) const
+    [[nodiscard]] rhi::Texture* opaqueDepth() const noexcept { return m_opaqueDepth; }
+    [[nodiscard]] rhi::Texture* depthTexture(int parity) const noexcept { return m_depth[parity & 1].get(); }
+    [[nodiscard]] rhi::Texture* colorImage(int layer) const { return m_layers[static_cast<std::size_t>(layer)].color.get(); }
+    [[nodiscard]] rhi::TextureRenderTarget* renderTarget(int layer) const
     {
         return m_layers[static_cast<std::size_t>(layer)].rt.get();
     }
     /// Descriptor of every layer target; create the peeling pipelines against it.
-    [[nodiscard]] QRhiRenderPassDescriptor* renderPassDescriptor() const noexcept { return m_rpDesc.get(); }
+    [[nodiscard]] rhi::RenderPassDescriptor* renderPassDescriptor() const noexcept { return m_rpDesc.get(); }
 
     /// Blends colourImage(layer) into the pass active on `cb` (descriptor `rp`).
-    void composite(QRhiCommandBuffer* cb, QRhiRenderPassDescriptor* rp, int layer);
+    void composite(rhi::CommandBuffer* cb, rhi::RenderPassDescriptor* rp, int layer);
 
 private:
     PeelTargets() = default;
     struct Layer {
-        RhiPtr<QRhiTexture> color;
-        RhiPtr<QRhiTextureRenderTarget> rt;
-        RhiPtr<QRhiShaderResourceBindings> srb;
+        RhiPtr<rhi::Texture> color;
+        RhiPtr<rhi::TextureRenderTarget> rt;
+        RhiPtr<rhi::ShaderResourceBindings> srb;
     };
 
     GraphicsContext* m_graphics = nullptr;
-    QSize m_size;
-    QRhiTexture* m_opaqueDepth = nullptr;
-    RhiPtr<QRhiTexture> m_depth[2];
+    Size m_size;
+    rhi::Texture* m_opaqueDepth = nullptr;
+    RhiPtr<rhi::Texture> m_depth[2];
     std::vector<Layer> m_layers;
-    RhiPtr<QRhiRenderPassDescriptor> m_rpDesc;
-    RhiPtr<QRhiSampler> m_sampler;
-    RhiPtr<QRhiGraphicsPipeline> m_pipeline;
-    QRhiRenderPassDescriptor* m_pipelineRp = nullptr;
-    QShader m_vs, m_fs;
+    RhiPtr<rhi::RenderPassDescriptor> m_rpDesc;
+    RhiPtr<rhi::Sampler> m_sampler;
+    RhiPtr<rhi::GraphicsPipeline> m_pipeline;
+    rhi::RenderPassDescriptor* m_pipelineRp = nullptr;
+    rhi::Shader m_vs, m_fs;
 };
 
 } // namespace mvx

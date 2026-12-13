@@ -47,7 +47,7 @@ bool setup(Rig& rig)
     if (!e)
         return false;
     rig.engine = std::move(e).value();
-    auto t = OffscreenTarget::create(rig.engine->graphics(), QSize(kSize, kSize), QRhiTexture::RGBA8);
+    auto t = OffscreenTarget::create(rig.engine->graphics(), Size(kSize, kSize), rhi::Texture::RGBA8);
     if (!t)
         return false;
     rig.target = std::move(t).value();
@@ -68,26 +68,26 @@ bool setup(Rig& rig)
     return true;
 }
 
-QImage renderView(Rig& rig, MprAxis axis, std::uint32_t mask, bool* ok = nullptr)
+Image renderView(Rig& rig, MprAxis axis, std::uint32_t mask, bool* ok = nullptr)
 {
-    QImage out;
+    Image out;
     RenderOptions opts;
     opts.layerMask = mask;
-    opts.readback = [&](QImage img) { out = std::move(img); };
+    opts.readback = [&](Image img) { out = std::move(img); };
     auto r = rig.engine->render(rig.scene, rig.set->view(axis).camera, RenderTargetInfo::fromOffscreen(*rig.target), opts);
     if (ok)
         *ok = r.ok();
     return out;
 }
 
-bool isBackground(const QColor& c)
+bool isBackground(const test::Color& c)
 {
     return std::abs(c.redF() - 0.08) < 0.02 && std::abs(c.greenF() - 0.09) < 0.02 && std::abs(c.blueF() - 0.11) < 0.02;
 }
 
-QColor pixelAt(const QImage& img, const std::array<double, 2>& p)
+test::Color pixelAt(const Image& img, const std::array<double, 2>& p)
 {
-    return img.pixelColor(static_cast<int>(std::lround(p[0])), static_cast<int>(std::lround(p[1])));
+    return test::pixelColor(img, static_cast<int>(std::lround(p[0])), static_cast<int>(std::lround(p[1])));
 }
 
 } // namespace
@@ -151,35 +151,35 @@ private slots:
         bool ok = false;
         // bone sphere (patient x = +19) is bright, and on the right half of the image
         s.setCrosshairVisible(false);
-        const QImage plainAxial = renderView(rig, MprAxis::Axial, s.view(MprAxis::Axial).layerMask, &ok);
+        const Image plainAxial = renderView(rig, MprAxis::Axial, s.view(MprAxis::Axial).layerMask, &ok);
         QVERIFY(ok);
         const auto bone = s.pixelFromPatient(MprAxis::Axial, {19, 0, 0}, kSize, kSize);
         QVERIFY(bone[0] > kSize / 2.0);
         QVERIFY(pixelAt(plainAxial, bone).red() > 200);
-        QVERIFY(isBackground(plainAxial.pixelColor(1, 1)));
+        QVERIFY(isBackground(test::pixelColor(plainAxial, 1, 1)));
         s.setCrosshairVisible(true);
-        const QImage axial = renderView(rig, MprAxis::Axial, s.view(MprAxis::Axial).layerMask, &ok);
+        const Image axial = renderView(rig, MprAxis::Axial, s.view(MprAxis::Axial).layerMask, &ok);
         QVERIFY(ok);
 
         // crosshair: a point on the horizontal (coronal-plane) line, away from the centre, is green
         const auto onLine = s.pixelFromPatient(MprAxis::Axial, {30, 0, 0}, kSize, kSize);
-        const QColor c = pixelAt(axial, onLine);
+        const test::Color c = pixelAt(axial, onLine);
         QVERIFY2(c.green() > c.red() + 30 && c.green() > c.blue() + 30, qPrintable(c.name()));
 
         // a view only draws entities of its own layer
-        const QImage empty = renderView(rig, MprAxis::Axial, 1u);
-        QVERIFY(isBackground(empty.pixelColor(64, 64)));
-        const QImage coronalLayer = renderView(rig, MprAxis::Axial, s.view(MprAxis::Coronal).layerMask);
-        QVERIFY(!isBackground(coronalLayer.pixelColor(64, 64)));  // shows the coronal slice from the axial camera edge-on: nothing in-plane is not required
+        const Image empty = renderView(rig, MprAxis::Axial, 1u);
+        QVERIFY(isBackground(test::pixelColor(empty, 64, 64)));
+        const Image coronalLayer = renderView(rig, MprAxis::Axial, s.view(MprAxis::Coronal).layerMask);
+        QVERIFY(!isBackground(test::pixelColor(coronalLayer, 64, 64)));  // shows the coronal slice from the axial camera edge-on: nothing in-plane is not required
         for (MprAxis a : {MprAxis::Coronal, MprAxis::Sagittal}) {
-            const QImage img = renderView(rig, a, s.view(a).layerMask, &ok);
+            const Image img = renderView(rig, a, s.view(a).layerMask, &ok);
             QVERIFY(ok);
-            QVERIFY(!isBackground(img.pixelColor(64, 64)));
+            QVERIFY(!isBackground(test::pixelColor(img, 64, 64)));
         }
 
         s.setCrosshairVisible(false);
-        const QImage plain = renderView(rig, MprAxis::Axial, s.view(MprAxis::Axial).layerMask);
-        const QColor p = pixelAt(plain, onLine);
+        const Image plain = renderView(rig, MprAxis::Axial, s.view(MprAxis::Axial).layerMask);
+        const test::Color p = pixelAt(plain, onLine);
         QVERIFY(!(p.green() > p.red() + 30 && p.green() > p.blue() + 30));
         QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
     }
@@ -193,15 +193,15 @@ private slots:
         auto& s = *rig.set;
         s.setCrosshairVisible(false);
         s.setCrosshair({0, 0, 0});
-        const QImage a = renderView(rig, MprAxis::Axial, s.view(MprAxis::Axial).layerMask);
+        const Image a = renderView(rig, MprAxis::Axial, s.view(MprAxis::Axial).layerMask);
         s.scroll(MprAxis::Axial, 40);  // above the spheres
-        const QImage b = renderView(rig, MprAxis::Axial, s.view(MprAxis::Axial).layerMask);
-        QVERIFY(a != b);
+        const Image b = renderView(rig, MprAxis::Axial, s.view(MprAxis::Axial).layerMask);
+        QVERIFY(!test::sameImage(a, b));
         const auto bone = s.pixelFromPatient(MprAxis::Axial, {19, 0, 0}, kSize, kSize);
         QVERIFY(pixelAt(a, bone).red() > 240);
         QVERIFY(pixelAt(b, bone).red() < 200);
     }
 };
 
-QTEST_MAIN(TstMpr)
+QTEST_GUILESS_MAIN(TstMpr)
 #include "tst_mpr.moc"

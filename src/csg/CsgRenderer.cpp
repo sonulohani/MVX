@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <mvx/graphics/ShaderLoader.hpp>
+#include "ShaderRegistration.hpp"
 
 namespace mvx {
 
@@ -59,7 +60,7 @@ Mat4 transpose(const Mat4& m)
 
 struct PipelineKey {
     int samples;
-    QRhiRenderPassDescriptor* rp;
+    rhi::RenderPassDescriptor* rp;
     friend bool operator==(const PipelineKey&, const PipelineKey&) = default;
 };
 struct PipelineKeyHash {
@@ -69,7 +70,7 @@ struct PipelineKeyHash {
     }
 };
 struct Pipelines {
-    RhiPtr<QRhiGraphicsPipeline> collect, opaque, blend;
+    RhiPtr<rhi::GraphicsPipeline> collect, opaque, blend;
 };
 
 struct Draw {
@@ -78,21 +79,21 @@ struct Draw {
 };
 
 struct Pending {
-    QRhiReadbackResult result;
+    rhi::ReadbackResult result;
     bool done = false;
 };
 
 } // namespace
 
 struct CsgRenderer::Impl {
-    QShader collectVs, collectFs, resolveVs, resolveFs;
-    RhiPtr<QRhiBuffer> viewUbo, objectUbo, tablesUbo, counts, records, stats;
-    RhiPtr<QRhiShaderResourceBindings> collectSrb, resolveSrb;
-    quint32 viewStride = 0;
+    rhi::Shader collectVs, collectFs, resolveVs, resolveFs;
+    RhiPtr<rhi::Buffer> viewUbo, objectUbo, tablesUbo, counts, records, stats;
+    RhiPtr<rhi::ShaderResourceBindings> collectSrb, resolveSrb;
+    std::uint32_t viewStride = 0;
     int bufW = 0, bufH = 0, bufFpp = 0;
     std::int64_t storageTracked = 0;
     std::unordered_map<PipelineKey, Pipelines, PipelineKeyHash> pipelines;
-    QRhiGraphicsPipeline *collectPipeline = nullptr, *opaquePipeline = nullptr, *blendPipeline = nullptr;
+    rhi::GraphicsPipeline *collectPipeline = nullptr, *opaquePipeline = nullptr, *blendPipeline = nullptr;
     std::vector<Draw> draws;
     bool active = false;
     bool ready = false;
@@ -105,37 +106,40 @@ struct CsgRenderer::Impl {
 
     void rebind()
     {
-        const auto vf = QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage;
-        const auto f = QRhiShaderResourceBinding::FragmentStage;
-        collectSrb->setBindings({QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(0, vf, viewUbo.get(), sizeof(ViewUbo)),
-                                 QRhiShaderResourceBinding::uniformBuffer(1, QRhiShaderResourceBinding::VertexStage, objectUbo.get()),
-                                 QRhiShaderResourceBinding::bufferLoadStore(2, f, counts.get()),
-                                 QRhiShaderResourceBinding::bufferLoadStore(3, f, records.get()),
-                                 QRhiShaderResourceBinding::bufferLoadStore(4, f, stats.get())});
+        const auto vf = rhi::ShaderResourceBinding::VertexStage | rhi::ShaderResourceBinding::FragmentStage;
+        const auto f = rhi::ShaderResourceBinding::FragmentStage;
+        collectSrb->setBindings({rhi::ShaderResourceBinding::uniformBufferWithDynamicOffset(0, vf, viewUbo.get(), sizeof(ViewUbo)),
+                                 rhi::ShaderResourceBinding::uniformBuffer(1, rhi::ShaderResourceBinding::VertexStage, objectUbo.get()),
+                                 rhi::ShaderResourceBinding::bufferLoadStore(2, f, counts.get()),
+                                 rhi::ShaderResourceBinding::bufferLoadStore(3, f, records.get()),
+                                 rhi::ShaderResourceBinding::bufferLoadStore(4, f, stats.get())});
         collectSrb->create();
-        resolveSrb->setBindings({QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(0, f, viewUbo.get(), sizeof(ViewUbo)),
-                                 QRhiShaderResourceBinding::uniformBuffer(1, f, tablesUbo.get()),
-                                 QRhiShaderResourceBinding::bufferLoadStore(2, f, counts.get()),
-                                 QRhiShaderResourceBinding::bufferLoadStore(3, f, records.get()),
-                                 QRhiShaderResourceBinding::bufferLoadStore(4, f, stats.get())});
+        resolveSrb->setBindings({rhi::ShaderResourceBinding::uniformBufferWithDynamicOffset(0, f, viewUbo.get(), sizeof(ViewUbo)),
+                                 rhi::ShaderResourceBinding::uniformBuffer(1, f, tablesUbo.get()),
+                                 rhi::ShaderResourceBinding::bufferLoadStore(2, f, counts.get()),
+                                 rhi::ShaderResourceBinding::bufferLoadStore(3, f, records.get()),
+                                 rhi::ShaderResourceBinding::bufferLoadStore(4, f, stats.get())});
         resolveSrb->create();
     }
 
     /// (Re)creates the per-pixel storage for a view size; the counters start at zero.
-    bool ensureStorage(GraphicsContext& g, QRhiResourceUpdateBatch* up, int w, int h, int fpp)
+    bool ensureStorage(GraphicsContext& g, rhi::ResourceUpdateBatch* up, int w, int h, int fpp)
     {
         if (counts && w == bufW && h == bufH && fpp == bufFpp)
             return true;
-        QRhi* rhi = g.rhi();
-        const quint32 pixels = static_cast<quint32>(w) * static_cast<quint32>(h);
-        auto c = adopt(rhi->newBuffer(QRhiBuffer::Static, QRhiBuffer::StorageBuffer, pixels * csg::kPixelCounterBytes));
-        auto r = adopt(rhi->newBuffer(QRhiBuffer::Static, QRhiBuffer::StorageBuffer,
-                                      pixels * static_cast<quint32>(fpp) * csg::kFragmentRecordBytes));
+        rhi::Device* rhi = g.rhi();
+        const std::uint32_t pixels = static_cast<std::uint32_t>(w) * static_cast<std::uint32_t>(h);
+        auto c = adopt(rhi->newBuffer(rhi::Buffer::Static, rhi::Buffer::StorageBuffer, pixels * csg::kPixelCounterBytes));
+        auto r = adopt(rhi->newBuffer(rhi::Buffer::Static, rhi::Buffer::StorageBuffer,
+                                      pixels * static_cast<std::uint32_t>(fpp) * csg::kFragmentRecordBytes));
         if (!c->create() || !r->create()) {
             g.log().error("CsgRenderer: cannot allocate the per-pixel fragment storage");
             return false;
         }
-        up->uploadStaticBuffer(c.get(), QByteArray(static_cast<qsizetype>(pixels * csg::kPixelCounterBytes), '\0').constData());
+        {
+            const std::vector<std::uint8_t> zeros(static_cast<std::size_t>(pixels) * csg::kPixelCounterBytes, 0);
+            up->uploadStaticBuffer(c.get(), zeros.data());
+        }
         if (storageTracked)
             g.trackAllocation(-storageTracked);
         counts = std::move(c);
@@ -153,24 +157,24 @@ struct CsgRenderer::Impl {
     {
         if (auto it = pipelines.find(key); it != pipelines.end())
             return &it->second;
-        QRhi* rhi = g.rhi();
+        rhi::Device* rhi = g.rhi();
         Pipelines out;
 
         auto c = adopt(rhi->newGraphicsPipeline());
-        c->setShaderStages({{QRhiShaderStage::Vertex, collectVs}, {QRhiShaderStage::Fragment, collectFs}});
-        QRhiVertexInputLayout layout;
+        c->setShaderStages({{rhi::ShaderStage::Vertex, collectVs}, {rhi::ShaderStage::Fragment, collectFs}});
+        rhi::VertexInputLayout layout;
         layout.setBindings({{6 * sizeof(float)}});
-        layout.setAttributes({{0, 0, QRhiVertexInputAttribute::Float3, 0},
-                              {0, 1, QRhiVertexInputAttribute::Float3, 3 * sizeof(float)}});
+        layout.setAttributes({{0, 0, rhi::VertexInputAttribute::Float3, 0},
+                              {0, 1, rhi::VertexInputAttribute::Float3, 3 * sizeof(float)}});
         c->setVertexInputLayout(layout);
         c->setSampleCount(key.samples);
-        c->setTopology(QRhiGraphicsPipeline::Triangles);
-        c->setCullMode(QRhiGraphicsPipeline::None);  // parity needs every crossing, front or back
+        c->setTopology(rhi::GraphicsPipeline::Triangles);
+        c->setCullMode(rhi::GraphicsPipeline::None);  // parity needs every crossing, front or back
         c->setDepthTest(true);
         c->setDepthWrite(false);
-        c->setDepthOp(QRhiGraphicsPipeline::Less);
-        QRhiGraphicsPipeline::TargetBlend noColor;
-        noColor.colorWrite = QRhiGraphicsPipeline::ColorMask(0);
+        c->setDepthOp(rhi::GraphicsPipeline::Less);
+        rhi::GraphicsPipeline::TargetBlend noColor;
+        noColor.colorWrite = rhi::GraphicsPipeline::ColorMask(0);
         c->setTargetBlends({noColor});
         c->setShaderResourceBindings(collectSrb.get());
         c->setRenderPassDescriptor(key.rp);
@@ -182,26 +186,26 @@ struct CsgRenderer::Impl {
 
         auto makeResolve = [&](bool opaque) {
             auto p = adopt(rhi->newGraphicsPipeline());
-            p->setShaderStages({{QRhiShaderStage::Vertex, resolveVs}, {QRhiShaderStage::Fragment, resolveFs}});
+            p->setShaderStages({{rhi::ShaderStage::Vertex, resolveVs}, {rhi::ShaderStage::Fragment, resolveFs}});
             p->setVertexInputLayout({});
             p->setSampleCount(key.samples);
-            p->setTopology(QRhiGraphicsPipeline::Triangles);
-            p->setCullMode(QRhiGraphicsPipeline::None);
+            p->setTopology(rhi::GraphicsPipeline::Triangles);
+            p->setCullMode(rhi::GraphicsPipeline::None);
             p->setDepthTest(true);
             p->setDepthWrite(opaque);
-            p->setDepthOp(QRhiGraphicsPipeline::Less);
+            p->setDepthOp(rhi::GraphicsPipeline::Less);
             if (!opaque) {
-                QRhiGraphicsPipeline::TargetBlend blend;  // premultiplied alpha, stacks are composited in the shader
+                rhi::GraphicsPipeline::TargetBlend blend;  // premultiplied alpha, stacks are composited in the shader
                 blend.enable = true;
-                blend.srcColor = blend.srcAlpha = QRhiGraphicsPipeline::One;
-                blend.dstColor = blend.dstAlpha = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+                blend.srcColor = blend.srcAlpha = rhi::GraphicsPipeline::One;
+                blend.dstColor = blend.dstAlpha = rhi::GraphicsPipeline::OneMinusSrcAlpha;
                 p->setTargetBlends({blend});
             }
             p->setShaderResourceBindings(resolveSrb.get());
             p->setRenderPassDescriptor(key.rp);
             if (!p->create()) {
                 g.log().error("CsgRenderer: resolve pipeline creation failed");
-                return RhiPtr<QRhiGraphicsPipeline>{};
+                return RhiPtr<rhi::GraphicsPipeline>{};
             }
             return p;
         };
@@ -217,12 +221,12 @@ struct CsgRenderer::Impl {
         std::erase_if(pending, [](const std::unique_ptr<Pending>& p) { return p->done; });
     }
 
-    void onReadback(const QByteArray& data)
+    void onReadback(const std::vector<std::uint8_t>& data)
     {
         if (data.size() < 12)
             return;
         std::uint32_t v[3];
-        std::memcpy(v, data.constData(), sizeof v);
+        std::memcpy(v, data.data(), sizeof v);
         const bool fresh = v[0] || v[1] || v[2];
         overflow.droppedFragments += v[0];
         overflow.overflowPixels += v[1];
@@ -246,10 +250,11 @@ std::uint64_t CsgRenderer::storageBytes() const noexcept { return static_cast<st
 void CsgRenderer::initialize(GraphicsContext& gfx)
 {
     d->gfx = &gfx;
-    auto cvs = loadShader(":/mvx/shaders/csg_collect.vert.qsb");
-    auto cfs = loadShader(":/mvx/shaders/csg_collect.frag.qsb");
-    auto rvs = loadShader(":/mvx/shaders/csg_resolve.vert.qsb");
-    auto rfs = loadShader(":/mvx/shaders/csg_resolve.frag.qsb");
+    registerCsgShaders();
+    auto cvs = loadShader("csg_collect.vert");
+    auto cfs = loadShader("csg_collect.frag");
+    auto rvs = loadShader("csg_resolve.vert");
+    auto rfs = loadShader("csg_resolve.frag");
     if (!cvs || !cfs || !rvs || !rfs) {
         gfx.log().error("CsgRenderer: built-in shaders are missing from the build");
         return;
@@ -259,14 +264,14 @@ void CsgRenderer::initialize(GraphicsContext& gfx)
     d->resolveVs = rvs.value();
     d->resolveFs = rfs.value();
 
-    QRhi* rhi = gfx.rhi();
+    rhi::Device* rhi = gfx.rhi();
     const int align = rhi->ubufAlignment();
-    auto aligned = [&](std::size_t n) { return static_cast<quint32>((n + static_cast<std::size_t>(align) - 1) / static_cast<std::size_t>(align) * static_cast<std::size_t>(align)); };
+    auto aligned = [&](std::size_t n) { return static_cast<std::uint32_t>((n + static_cast<std::size_t>(align) - 1) / static_cast<std::size_t>(align) * static_cast<std::size_t>(align)); };
     d->viewStride = aligned(sizeof(ViewUbo));
-    d->viewUbo = adopt(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, d->viewStride * 2));
-    d->tablesUbo = adopt(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, sizeof(TablesUbo)));
-    d->stats = adopt(rhi->newBuffer(QRhiBuffer::Static, QRhiBuffer::StorageBuffer, 16));
-    d->objectUbo = adopt(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, sizeof(ObjectUbo) * kObjectSlots));
+    d->viewUbo = adopt(rhi->newBuffer(rhi::Buffer::Dynamic, rhi::Buffer::UniformBuffer, d->viewStride * 2));
+    d->tablesUbo = adopt(rhi->newBuffer(rhi::Buffer::Dynamic, rhi::Buffer::UniformBuffer, sizeof(TablesUbo)));
+    d->stats = adopt(rhi->newBuffer(rhi::Buffer::Static, rhi::Buffer::StorageBuffer, 16));
+    d->objectUbo = adopt(rhi->newBuffer(rhi::Buffer::Dynamic, rhi::Buffer::UniformBuffer, sizeof(ObjectUbo) * kObjectSlots));
     if (!d->viewUbo->create() || !d->tablesUbo->create() || !d->stats->create() || !d->objectUbo->create())
         return;
     d->collectSrb = adopt(rhi->newShaderResourceBindings());
@@ -276,7 +281,7 @@ void CsgRenderer::initialize(GraphicsContext& gfx)
 
 void CsgRenderer::releaseResources(GraphicsContext& gfx)
 {
-    if (QRhi* rhi = gfx.rhi())
+    if (rhi::Device* rhi = gfx.rhi())
         rhi->finish();  // outstanding counter readbacks complete now, while this object is alive
     d->sweepReadbacks();
     if (d->storageTracked)
@@ -321,7 +326,7 @@ void CsgRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
         return;
     const CsgSnapshot& snap = snaps.front();
 
-    QRhiResourceUpdateBatch* up = ctx.updates();
+    rhi::ResourceUpdateBatch* up = ctx.updates();
 
     // Bases visible in this view whose meshes are resident.
     struct Resolved {
@@ -462,7 +467,7 @@ void CsgRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
 
 void CsgRenderer::render(RenderContext& ctx, const RenderQueue& queue)
 {
-    QRhiCommandBuffer* cb = ctx.commandBuffer();
+    rhi::CommandBuffer* cb = ctx.commandBuffer();
     if (!d->active)
         return;
     bool collectBound = false;
@@ -471,7 +476,7 @@ void CsgRenderer::render(RenderContext& ctx, const RenderQueue& queue)
         if (e.payload == kResolveOpaque || e.payload == kResolveBlend) {
             const bool blend = e.payload == kResolveBlend;
             cb->setGraphicsPipeline(blend ? d->blendPipeline : d->opaquePipeline);
-            const QRhiCommandBuffer::DynamicOffset dyn{0, blend ? d->viewStride : 0u};
+            const rhi::CommandBuffer::DynamicOffset dyn{0, blend ? d->viewStride : 0u};
             cb->setShaderResources(d->resolveSrb.get(), 1, &dyn);
             cb->draw(3);
             ctx.countDraw();
@@ -480,23 +485,23 @@ void CsgRenderer::render(RenderContext& ctx, const RenderQueue& queue)
         const Draw& draw = d->draws[e.payload];
         if (!collectBound) {
             cb->setGraphicsPipeline(d->collectPipeline);
-            const QRhiCommandBuffer::DynamicOffset dyn{0, 0};
+            const rhi::CommandBuffer::DynamicOffset dyn{0, 0};
             cb->setShaderResources(d->collectSrb.get(), 1, &dyn);
             collectBound = true;
         }
-        const QRhiCommandBuffer::VertexInput vin(draw.mesh->vertexBuffer.get(), 0);
-        cb->setVertexInput(0, 1, &vin, draw.mesh->indexBuffer.get(), 0, QRhiCommandBuffer::IndexUInt32);
+        const rhi::CommandBuffer::VertexInput vin(draw.mesh->vertexBuffer.get(), 0);
+        cb->setVertexInput(0, 1, &vin, draw.mesh->indexBuffer.get(), 0, rhi::CommandBuffer::IndexUInt32);
         cb->drawIndexed(draw.mesh->indexCount, 1, 0, 0, draw.instance);
         ctx.countDraw();
     }
 }
 
-void CsgRenderer::finishFrame(QRhiCommandBuffer* cb)
+void CsgRenderer::finishFrame(rhi::CommandBuffer* cb)
 {
     if (!d->active || !d->gfx)
         return;
-    QRhi* rhi = d->gfx->rhi();
-    if (!rhi->isFeatureSupported(QRhi::ReadBackNonUniformBuffer)) {
+    rhi::Device* rhi = d->gfx->rhi();
+    if (!rhi->isFeatureSupported(rhi::Feature::ReadBackNonUniformBuffer)) {
         if (!d->readbackWarned)
             d->gfx->log().warning("CsgRenderer: buffer readback is unsupported; overflow cannot be reported");
         d->readbackWarned = true;
@@ -509,7 +514,7 @@ void CsgRenderer::finishFrame(QRhiCommandBuffer* cb)
         impl->onReadback(raw->result.data);
         raw->done = true;
     };
-    QRhiResourceUpdateBatch* batch = rhi->nextResourceUpdateBatch();
+    rhi::ResourceUpdateBatch* batch = rhi->nextResourceUpdateBatch();
     batch->readBackBuffer(d->stats.get(), 0, 16, &raw->result);
     cb->resourceUpdate(batch);
     d->pending.push_back(std::move(p));

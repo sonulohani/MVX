@@ -405,5 +405,5 @@ private slots:
     }
 };
 
-QTEST_MAIN(TstBrickStreamer)
+QTEST_GUILESS_MAIN(TstBrickStreamer)
 #include "tst_brick_streamer.moc"

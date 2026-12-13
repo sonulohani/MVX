@@ -43,7 +43,7 @@ public:
     void releaseResources(GraphicsContext& graphics) override;
 
     /// Called by CsgResolvePass after the last CSG draw (outside a render pass): schedules the counter readback.
-    void finishFrame(QRhiCommandBuffer* commandBuffer);
+    void finishFrame(rhi::CommandBuffer* commandBuffer);
 
     /// True when the last prepare() queued CSG work.
     [[nodiscard]] bool active() const noexcept;

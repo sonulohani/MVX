@@ -8,15 +8,14 @@
 
 #include <memory>
 
-#include <rhi/qrhi.h>
+#include <mvx/graphics/rhi/Rhi.hpp>
 
 namespace mvx {
 
-/// RAII owner of a QRhi resource. Destruction goes through
-/// QRhiResource::deleteLater(), which QRhi defers until frames that may still
-/// reference the resource have completed.
+/// RAII owner of a GPU resource. Destruction is safe while the GPU may still use the resource:
+/// the Vulkan objects are retired and freed once the frames that could reference them completed.
 struct RhiDeleter {
-    void operator()(QRhiResource* r) const noexcept
+    void operator()(rhi::Resource* r) const noexcept
     {
         if (r)
             r->deleteLater();

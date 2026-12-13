@@ -214,5 +214,5 @@ private slots:
     }
 };
 
-QTEST_MAIN(TstBricks)
+QTEST_GUILESS_MAIN(TstBricks)
 #include "tst_bricks.moc"

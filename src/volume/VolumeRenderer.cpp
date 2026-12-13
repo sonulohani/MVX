@@ -14,6 +14,7 @@
 #include <unordered_map>
 
 #include <mvx/graphics/ShaderLoader.hpp>
+#include "ShaderRegistration.hpp"
 
 namespace mvx {
 
@@ -33,7 +34,7 @@ struct VolumeUbo {
 };
 
 struct GpuVolume {
-    RhiPtr<QRhiTexture> texture;
+    RhiPtr<rhi::Texture> texture;
     std::shared_ptr<const ImageVolume> effective; ///< what is on the GPU (the source, or a downsampled copy)
     int factor = 1;
     std::uint64_t revision = 0;
@@ -42,18 +43,18 @@ struct GpuVolume {
 };
 
 struct DrawSlot {
-    RhiPtr<QRhiTexture> lut;
+    RhiPtr<rhi::Texture> lut;
     std::size_t lutHash = 0;
-    RhiPtr<QRhiShaderResourceBindings> srb;
-    const QRhiTexture* boundVolume = nullptr;
-    const QRhiTexture* boundLut = nullptr;
-    const QRhiBuffer* boundUbo = nullptr;
+    RhiPtr<rhi::ShaderResourceBindings> srb;
+    const rhi::Texture* boundVolume = nullptr;
+    const rhi::Texture* boundLut = nullptr;
+    const rhi::Buffer* boundUbo = nullptr;
 };
 
 struct PipelineKey {
     bool depthTest;
     int samples;
-    QRhiRenderPassDescriptor* rp;
+    rhi::RenderPassDescriptor* rp;
     friend bool operator==(const PipelineKey&, const PipelineKey&) = default;
 };
 struct PipelineKeyHash {
@@ -64,9 +65,9 @@ struct PipelineKeyHash {
 };
 
 struct Draw {
-    QRhiGraphicsPipeline* pipeline = nullptr;
+    rhi::GraphicsPipeline* pipeline = nullptr;
     std::size_t slot = 0;
-    quint32 dynamicOffset = 0;
+    std::uint32_t dynamicOffset = 0;
 };
 
 void copy(float* dst, const Mat4& m)
@@ -75,38 +76,38 @@ void copy(float* dst, const Mat4& m)
         dst[i] = static_cast<float>(m.m[static_cast<std::size_t>(i)]);
 }
 
-QRhiTexture::Format textureFormat(VoxelType t)
+rhi::Texture::Format textureFormat(VoxelType t)
 {
     switch (t) {
-    case VoxelType::UInt8: return QRhiTexture::R8;
+    case VoxelType::UInt8: return rhi::Texture::R8;
     case VoxelType::Int16:
-    case VoxelType::UInt16: return QRhiTexture::R16;
-    case VoxelType::Float32: return QRhiTexture::R32F;
+    case VoxelType::UInt16: return rhi::Texture::R16;
+    case VoxelType::Float32: return rhi::Texture::R32F;
     }
-    return QRhiTexture::R8;
+    return rhi::Texture::R8;
 }
 
 } // namespace
 
 struct VolumeRenderer::Impl {
     std::shared_ptr<IVolumeProvider> provider;
-    QShader vs, fs;
-    RhiPtr<QRhiBuffer> ubo;
-    RhiPtr<QRhiSampler> sampler;
-    quint32 stride = 0;
+    rhi::Shader vs, fs;
+    RhiPtr<rhi::Buffer> ubo;
+    RhiPtr<rhi::Sampler> sampler;
+    std::uint32_t stride = 0;
     std::uint32_t capacity = 0;
     std::unordered_map<VolumeHandle, GpuVolume> volumes;
     std::vector<DrawSlot> drawSlots;
     std::vector<Draw> draws;
-    std::unordered_map<PipelineKey, RhiPtr<QRhiGraphicsPipeline>, PipelineKeyHash> pipelines;
+    std::unordered_map<PipelineKey, RhiPtr<rhi::GraphicsPipeline>, PipelineKeyHash> pipelines;
     std::uint64_t uploads = 0;
     int maxDimension = 0;          // 0: device limit
     std::int64_t maxBytes = 0;     // 0: unlimited
     bool ready = false;
 
-    bool growUbo(QRhi* rhi, std::uint32_t cap)
+    bool growUbo(rhi::Device* rhi, std::uint32_t cap)
     {
-        ubo = adopt(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, stride * cap));
+        ubo = adopt(rhi->newBuffer(rhi::Buffer::Dynamic, rhi::Buffer::UniformBuffer, stride * cap));
         if (!ubo->create())
             return false;
         capacity = cap;
@@ -136,15 +137,15 @@ struct VolumeRenderer::Impl {
     }
 
     GpuVolume* residentVolume(GraphicsContext& gfx, VolumeHandle handle, const std::shared_ptr<const ImageVolume>& source,
-                              std::uint64_t revision, std::uint64_t frame, QRhiResourceUpdateBatch* up)
+                              std::uint64_t revision, std::uint64_t frame, rhi::ResourceUpdateBatch* up)
     {
         auto it = volumes.find(handle);
         if (it != volumes.end() && it->second.revision == revision) {
             it->second.lastUsed = frame;
             return &it->second;
         }
-        QRhi* rhi = gfx.rhi();
-        const QRhiTexture::Format fmt = textureFormat(source->type());
+        rhi::Device* rhi = gfx.rhi();
+        const rhi::Texture::Format fmt = textureFormat(source->type());
         if (!rhi->isTextureFormatSupported(fmt)) {
             gfx.log().error("VolumeRenderer: the device cannot sample this voxel format");
             return nullptr;
@@ -153,7 +154,7 @@ struct VolumeRenderer::Impl {
         // Pick a downsample factor from the limits, and retry with a coarser one if the device still refuses.
         int factor = factorFor(gfx, source->geometry(), bytesPerVoxel(source->type()));
         std::shared_ptr<const ImageVolume> vol;
-        RhiPtr<QRhiTexture> tex;
+        RhiPtr<rhi::Texture> tex;
         for (;; ++factor) {
             if (factor == 1) {
                 vol = source;
@@ -166,7 +167,7 @@ struct VolumeRenderer::Impl {
                 vol = ds.value();
             }
             const auto& g = vol->geometry();
-            tex = adopt(rhi->newTexture(fmt, g.dims[0], g.dims[1], g.dims[2], 1, QRhiTexture::ThreeDimensional));
+            tex = adopt(rhi->newTexture(fmt, g.dims[0], g.dims[1], g.dims[2], 1, rhi::Texture::ThreeDimensional));
             if (tex->create())
                 break;
             if (factor >= 64) {
@@ -186,18 +187,19 @@ struct VolumeRenderer::Impl {
         const std::size_t sliceVoxels = static_cast<std::size_t>(g.dims[0]) * static_cast<std::size_t>(g.dims[1]);
         const std::size_t bpv = bytesPerVoxel(vol->type());
         const auto bytes = vol->bytes();
-        QRhiTextureUploadDescription desc;
-        QList<QRhiTextureUploadEntry> entries;
-        entries.reserve(g.dims[2]);
+        rhi::TextureUploadDescription desc;
+        std::vector<rhi::TextureUploadEntry> entries;
+        entries.reserve(static_cast<std::size_t>(g.dims[2]));
         for (int z = 0; z < g.dims[2]; ++z) {
             const std::byte* src = bytes.data() + static_cast<std::size_t>(z) * sliceVoxels * bpv;
-            QByteArray slice(reinterpret_cast<const char*>(src), static_cast<qsizetype>(sliceVoxels * bpv));
+            std::vector<std::uint8_t> slice(reinterpret_cast<const std::uint8_t*>(src),
+                                            reinterpret_cast<const std::uint8_t*>(src) + sliceVoxels * bpv);
             if (vol->type() == VoxelType::Int16) {
                 auto* p = reinterpret_cast<std::uint16_t*>(slice.data());
                 for (std::size_t i = 0; i < sliceVoxels; ++i)
                     p[i] = static_cast<std::uint16_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(p[i])) + 32768);
             }
-            entries.append(QRhiTextureUploadEntry(z, 0, QRhiTextureSubresourceUploadDescription(slice)));
+            entries.emplace_back(z, 0, rhi::TextureSubresourceUploadDescription(std::move(slice)));
         }
         desc.setEntries(entries.cbegin(), entries.cend());
         up->uploadTexture(tex.get(), desc);
@@ -216,25 +218,25 @@ struct VolumeRenderer::Impl {
         return &gv;
     }
 
-    DrawSlot& slotFor(GraphicsContext& gfx, std::size_t index, QRhiTexture* volume)
+    DrawSlot& slotFor(GraphicsContext& gfx, std::size_t index, rhi::Texture* volume)
     {
-        QRhi* rhi = gfx.rhi();
+        rhi::Device* rhi = gfx.rhi();
         if (index >= drawSlots.size())
             drawSlots.resize(index + 1);
         DrawSlot& s = drawSlots[index];
         if (!s.lut) {
-            s.lut = adopt(rhi->newTexture(QRhiTexture::RGBA8, QSize(TransferFunction::kLutSize, 1), 1));
+            s.lut = adopt(rhi->newTexture(rhi::Texture::RGBA8, Size(TransferFunction::kLutSize, 1), 1));
             s.lut->create();
             s.lutHash = 0;
         }
         if (!s.srb)
             s.srb = adopt(rhi->newShaderResourceBindings());
         if (s.boundVolume != volume || s.boundLut != s.lut.get() || s.boundUbo != ubo.get()) {
-            const auto frag = QRhiShaderResourceBinding::FragmentStage;
-            s.srb->setBindings({QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(
-                                    0, QRhiShaderResourceBinding::VertexStage | frag, ubo.get(), sizeof(VolumeUbo)),
-                                QRhiShaderResourceBinding::sampledTexture(1, frag, volume, sampler.get()),
-                                QRhiShaderResourceBinding::sampledTexture(2, frag, s.lut.get(), sampler.get())});
+            const auto frag = rhi::ShaderResourceBinding::FragmentStage;
+            s.srb->setBindings({rhi::ShaderResourceBinding::uniformBufferWithDynamicOffset(
+                                    0, rhi::ShaderResourceBinding::VertexStage | frag, ubo.get(), sizeof(VolumeUbo)),
+                                rhi::ShaderResourceBinding::sampledTexture(1, frag, volume, sampler.get()),
+                                rhi::ShaderResourceBinding::sampledTexture(2, frag, s.lut.get(), sampler.get())});
             s.srb->create();
             s.boundVolume = volume;
             s.boundLut = s.lut.get();
@@ -243,23 +245,23 @@ struct VolumeRenderer::Impl {
         return s;
     }
 
-    QRhiGraphicsPipeline* pipelineFor(GraphicsContext& gfx, const PipelineKey& key, QRhiShaderResourceBindings* srb)
+    rhi::GraphicsPipeline* pipelineFor(GraphicsContext& gfx, const PipelineKey& key, rhi::ShaderResourceBindings* srb)
     {
         if (auto it = pipelines.find(key); it != pipelines.end())
             return it->second.get();
         auto p = adopt(gfx.rhi()->newGraphicsPipeline());
-        p->setShaderStages({{QRhiShaderStage::Vertex, vs}, {QRhiShaderStage::Fragment, fs}});
+        p->setShaderStages({{rhi::ShaderStage::Vertex, vs}, {rhi::ShaderStage::Fragment, fs}});
         p->setVertexInputLayout({});
         p->setSampleCount(key.samples);
-        p->setTopology(QRhiGraphicsPipeline::Triangles);
-        p->setCullMode(QRhiGraphicsPipeline::None); // the shader keeps only the entry face
+        p->setTopology(rhi::GraphicsPipeline::Triangles);
+        p->setCullMode(rhi::GraphicsPipeline::None); // the shader keeps only the entry face
         p->setDepthTest(key.depthTest);
         p->setDepthWrite(false);
-        p->setDepthOp(QRhiGraphicsPipeline::LessOrEqual);
-        QRhiGraphicsPipeline::TargetBlend blend; // premultiplied alpha
+        p->setDepthOp(rhi::GraphicsPipeline::LessOrEqual);
+        rhi::GraphicsPipeline::TargetBlend blend; // premultiplied alpha
         blend.enable = true;
-        blend.srcColor = blend.srcAlpha = QRhiGraphicsPipeline::One;
-        blend.dstColor = blend.dstAlpha = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+        blend.srcColor = blend.srcAlpha = rhi::GraphicsPipeline::One;
+        blend.dstColor = blend.dstAlpha = rhi::GraphicsPipeline::OneMinusSrcAlpha;
         p->setTargetBlends({blend});
         p->setShaderResourceBindings(srb);
         p->setRenderPassDescriptor(key.rp);
@@ -267,7 +269,7 @@ struct VolumeRenderer::Impl {
             gfx.log().error("VolumeRenderer: graphics pipeline creation failed");
             return nullptr;
         }
-        QRhiGraphicsPipeline* raw = p.get();
+        rhi::GraphicsPipeline* raw = p.get();
         pipelines.emplace(key, std::move(p));
         return raw;
     }
@@ -291,19 +293,20 @@ int VolumeRenderer::downsampleFactor(VolumeHandle handle) const
 
 void VolumeRenderer::initialize(GraphicsContext& gfx)
 {
-    auto vs = loadShader(":/mvx/shaders/volume.vert.qsb");
-    auto fs = loadShader(":/mvx/shaders/volume.frag.qsb");
+    registerVolumeShaders();
+    auto vs = loadShader("volume.vert");
+    auto fs = loadShader("volume.frag");
     if (!vs || !fs) {
         gfx.log().error("VolumeRenderer: built-in shaders are missing from the build");
         return;
     }
     d->vs = vs.value();
     d->fs = fs.value();
-    QRhi* rhi = gfx.rhi();
+    rhi::Device* rhi = gfx.rhi();
     const int align = rhi->ubufAlignment();
-    d->stride = static_cast<quint32>((sizeof(VolumeUbo) + align - 1) / align * align);
-    d->sampler = adopt(rhi->newSampler(QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::None,
-                                       QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));
+    d->stride = static_cast<std::uint32_t>((sizeof(VolumeUbo) + align - 1) / align * align);
+    d->sampler = adopt(rhi->newSampler(rhi::Sampler::Linear, rhi::Sampler::Linear, rhi::Sampler::None,
+                                       rhi::Sampler::ClampToEdge, rhi::Sampler::ClampToEdge, rhi::Sampler::ClampToEdge));
     if (!d->sampler->create())
         return;
     d->ready = d->growUbo(rhi, 8);
@@ -354,7 +357,7 @@ void VolumeRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
         return;
     }
 
-    QRhiResourceUpdateBatch* up = ctx.updates();
+    rhi::ResourceUpdateBatch* up = ctx.updates();
     for (const VolumeItem* item : eligible) {
         const auto vol = d->provider->volume(item->volume);
         if (!vol)
@@ -381,8 +384,8 @@ void VolumeRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
         const std::size_t lutSize = sizeof(item->lut);
         const std::size_t hash = std::hash<std::string_view>{}(std::string_view(lutBytes, lutSize));
         if (hash != slot.lutHash) {
-            QRhiTextureSubresourceUploadDescription sub(lutBytes, static_cast<quint32>(lutSize));
-            up->uploadTexture(slot.lut.get(), QRhiTextureUploadDescription({0, 0, sub}));
+            rhi::TextureSubresourceUploadDescription sub(lutBytes, static_cast<std::uint32_t>(lutSize));
+            up->uploadTexture(slot.lut.get(), rhi::TextureUploadDescription{rhi::TextureUploadEntry(0, 0, sub)});
             slot.lutHash = hash;
         }
 
@@ -442,11 +445,11 @@ void VolumeRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
         u.plane[2] = static_cast<float>(nTex.z);
         u.plane[3] = static_cast<float>(dot(n, item->slice.point - c0));
 
-        const quint32 offset = static_cast<quint32>(drawIndex) * d->stride;
+        const std::uint32_t offset = static_cast<std::uint32_t>(drawIndex) * d->stride;
         up->updateDynamicBuffer(d->ubo.get(), offset, sizeof(VolumeUbo), &u);
 
         const PipelineKey key{!inside, ctx.sampleCount(), ctx.renderPassDescriptor()};
-        QRhiGraphicsPipeline* pipeline = d->pipelineFor(gfx, key, slot.srb.get());
+        rhi::GraphicsPipeline* pipeline = d->pipelineFor(gfx, key, slot.srb.get());
         if (!pipeline)
             continue;
         d->draws.push_back({pipeline, drawIndex, offset});
@@ -462,15 +465,15 @@ void VolumeRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
 
 void VolumeRenderer::render(RenderContext& ctx, const RenderQueue& queue)
 {
-    QRhiCommandBuffer* cb = ctx.commandBuffer();
-    QRhiGraphicsPipeline* bound = nullptr;
+    rhi::CommandBuffer* cb = ctx.commandBuffer();
+    rhi::GraphicsPipeline* bound = nullptr;
     for (const RenderQueueEntry& e : queue.entries()) {
         const Draw& draw = d->draws[e.payload];
         if (draw.pipeline != bound) {
             cb->setGraphicsPipeline(draw.pipeline);
             bound = draw.pipeline;
         }
-        const QRhiCommandBuffer::DynamicOffset dyn{0, draw.dynamicOffset};
+        const rhi::CommandBuffer::DynamicOffset dyn{0, draw.dynamicOffset};
         cb->setShaderResources(d->drawSlots[draw.slot].srb.get(), 1, &dyn);
         cb->draw(36);
         ctx.countDraw();

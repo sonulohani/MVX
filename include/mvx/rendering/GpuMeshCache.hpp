@@ -20,8 +20,8 @@ namespace mvx {
 
 /// GPU copy of a TriangleMesh: interleaved position+normal vertices and 32-bit indices.
 struct GpuMesh {
-    RhiPtr<QRhiBuffer> vertexBuffer;
-    RhiPtr<QRhiBuffer> indexBuffer;
+    RhiPtr<rhi::Buffer> vertexBuffer;
+    RhiPtr<rhi::Buffer> indexBuffer;
     std::uint32_t indexCount = 0;
     std::uint64_t revision = 0;
     std::uint64_t lastUsedFrame = 0;
@@ -44,7 +44,7 @@ public:
 
     /// Returns the resident GPU mesh, uploading (via `updates`) when absent or
     /// stale. nullptr for unknown/empty meshes.
-    [[nodiscard]] const GpuMesh* acquire(MeshHandle handle, QRhiResourceUpdateBatch* updates);
+    [[nodiscard]] const GpuMesh* acquire(MeshHandle handle, rhi::ResourceUpdateBatch* updates);
 
     void releaseAll();
     [[nodiscard]] std::size_t residentCount() const noexcept { return m_meshes.size(); }

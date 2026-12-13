@@ -10,8 +10,6 @@
 //
 // Usage: mvx_example_custom_extension [output.png]
 
-#include <QGuiApplication>
-
 #include "Consumer.hpp"
 
 #include <mvx/rendering/MeshRenderer.hpp>
@@ -20,8 +18,7 @@
 
 int main(int argc, char** argv)
 {
-    QGuiApplication app(argc, argv);
-    const QString out = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QStringLiteral("custom_extension.png");
+    const std::string out = argc > 1 ? argv[1] : "custom_extension.png";
 
     mvx::EngineConfig config;
     config.graphics.validationEnabled = true;
@@ -76,14 +73,14 @@ int main(int argc, char** argv)
     scene.addComponent<consumer::LandmarkComponent>(landmark, consumer::LandmarkComponent{4.0f, {1, 0.9f, 0.1f, 1}});
     scene.setLocalTransform(landmark, mvx::Transform::fromTranslation({22, 0, 0}));
 
-    auto target = mvx::OffscreenTarget::create(engine.graphics(), QSize(800, 600));
+    auto target = mvx::OffscreenTarget::create(engine.graphics(), mvx::Size(800, 600));
     if (!target) {
         std::fprintf(stderr, "target: %s\n", target.error().message.c_str());
         return 1;
     }
-    QImage image;
+    mvx::Image image;
     mvx::RenderOptions opts;
-    opts.readback = [&](QImage img) { image = std::move(img); };
+    opts.readback = [&](mvx::Image img) { image = std::move(img); };
     auto stats = engine.render(scene, camera, mvx::RenderTargetInfo::fromOffscreen(*target.value()), opts);
     if (!stats) {
         std::fprintf(stderr, "render: %s\n", stats.error().message.c_str());
@@ -91,5 +88,5 @@ int main(int argc, char** argv)
     }
     std::printf("passes=%u draws=%u uploads=%u validation=%d\n", stats.value().passesExecuted,
                 stats.value().drawCalls, stats.value().meshUploads, int(engine.graphics().validationMessageCount()));
-    return image.save(out) ? 0 : 1;
+    return image.savePng(out) ? 0 : 1;
 }

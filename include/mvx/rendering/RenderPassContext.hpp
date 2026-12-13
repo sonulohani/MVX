@@ -19,7 +19,7 @@ namespace mvx {
 /// RAII handle for an active QRhi render pass; ends the pass on destruction.
 class RenderPassScope {
 public:
-    RenderPassScope(QRhiCommandBuffer* cb) : m_cb(cb) {}
+    RenderPassScope(rhi::CommandBuffer* cb) : m_cb(cb) {}
     RenderPassScope(const RenderPassScope&) = delete;
     RenderPassScope& operator=(const RenderPassScope&) = delete;
     RenderPassScope(RenderPassScope&& o) noexcept : m_cb(std::exchange(o.m_cb, nullptr)) {}
@@ -32,13 +32,13 @@ public:
     }
 
 private:
-    QRhiCommandBuffer* m_cb;
+    rhi::CommandBuffer* m_cb;
 };
 
 /// Execution-time services for IRenderPass::execute().
 class MVX_RENDERING_EXPORT RenderPassContext {
 public:
-    RenderPassContext(GraphicsContext& graphics, QRhiCommandBuffer* cb, const RenderView& view,
+    RenderPassContext(GraphicsContext& graphics, rhi::CommandBuffer* cb, const RenderView& view,
                       const RenderTargetInfo& target, RendererRegistry& renderers, RenderQueueSet& queues,
                       const RenderScene& scene, const FrameInfo& frame, FrameStats& stats, ResourceId viewColor,
                       ResourceId viewDepth)
@@ -48,13 +48,13 @@ public:
     }
 
     [[nodiscard]] GraphicsContext& graphics() const noexcept { return m_graphics; }
-    [[nodiscard]] QRhi* rhi() const noexcept { return m_graphics.rhi(); }
-    [[nodiscard]] QRhiCommandBuffer* commandBuffer() const noexcept { return m_cb; }
+    [[nodiscard]] rhi::Device* rhi() const noexcept { return m_graphics.rhi(); }
+    [[nodiscard]] rhi::CommandBuffer* commandBuffer() const noexcept { return m_cb; }
     [[nodiscard]] const RenderView& view() const noexcept { return m_view; }
     [[nodiscard]] const RenderScene& scene() const noexcept { return m_scene; }
     [[nodiscard]] const FrameInfo& frame() const noexcept { return m_frame; }
     [[nodiscard]] FrameStats& stats() const noexcept { return m_stats; }
-    [[nodiscard]] QSize targetSize() const noexcept { return m_target.size; }
+    [[nodiscard]] Size targetSize() const noexcept { return m_target.size; }
     /// Weighted blended OIT state, or nullptr when OIT is not active for this frame.
     [[nodiscard]] OitTargets* oit() const noexcept { return m_oit; }
     void setOit(OitTargets* oit) noexcept { m_oit = oit; }
@@ -66,12 +66,12 @@ public:
     /// The registered renderer with this id (passes that cooperate with one renderer), or nullptr.
     [[nodiscard]] IRenderer* findRenderer(RendererId id) const { return m_renderers.find(id); }
     [[nodiscard]] bool queueEmpty(RenderCategory category) const { return m_queues.queue(category).empty(); }
-    [[nodiscard]] QRhiCommandBuffer* cb() const noexcept { return m_cb; }
+    [[nodiscard]] rhi::CommandBuffer* cb() const noexcept { return m_cb; }
     [[nodiscard]] const RenderTargetInfo& target() const noexcept { return m_target; }
 
     /// Texture bound to an imported resource for this frame (nullptr if unbound).
-    [[nodiscard]] QRhiTexture* texture(ResourceId id) const;
-    void bindImported(ResourceId id, QRhiTexture* texture) { m_bound[id.value] = texture; }
+    [[nodiscard]] rhi::Texture* texture(ResourceId id) const;
+    void bindImported(ResourceId id, rhi::Texture* texture) { m_bound[id.value] = texture; }
 
     /// Begins a render pass into the view's colour/depth attachments.
     /// Clear: clears to the view clear colour and depth 1. Load: preserves contents.
@@ -89,7 +89,7 @@ public:
 
 private:
     GraphicsContext& m_graphics;
-    QRhiCommandBuffer* m_cb;
+    rhi::CommandBuffer* m_cb;
     const RenderView& m_view;
     const RenderTargetInfo& m_target;
     RendererRegistry& m_renderers;
@@ -98,7 +98,7 @@ private:
     const FrameInfo& m_frame;
     FrameStats& m_stats;
     ResourceId m_viewColor, m_viewDepth;
-    std::unordered_map<std::uint32_t, QRhiTexture*> m_bound;
+    std::unordered_map<std::uint32_t, rhi::Texture*> m_bound;
     OitTargets* m_oit = nullptr;
     PeelTargets* m_peel = nullptr;
     int m_peelLayer = -1;

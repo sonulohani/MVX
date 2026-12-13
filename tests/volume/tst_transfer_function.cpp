@@ -57,5 +57,5 @@ private slots:
     }
 };
 
-QTEST_MAIN(TstTransferFunction)
+QTEST_GUILESS_MAIN(TstTransferFunction)
 #include "tst_transfer_function.moc"

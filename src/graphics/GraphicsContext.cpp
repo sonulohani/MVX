@@ -6,75 +6,30 @@
 
 #include <mvx/graphics/GraphicsContext.hpp>
 
-#include <algorithm>
-#include <cstring>
-#include <mutex>
-
-#include <QVulkanInstance>
-#include <QtGui/qguiapplication.h>
-#include <rhi/qrhi_platform.h>
-
 namespace mvx {
 
 namespace {
 
-// QVulkanInstance only accepts a plain function pointer as debug filter, so
-// validation messages are routed through this small registry. It is the only
-// process-wide state in the graphics module and exists solely for the
-// optional validation layer.
-struct ValidationSink {
-    std::uint64_t id;
-    Log log;
-    std::atomic<std::uint64_t>* counter;
-};
-
-std::mutex g_sinkMutex;
-std::vector<ValidationSink> g_sinks;
-std::uint64_t g_nextSinkId = 1;
-
-bool validationFilter(VkDebugReportFlagsEXT flags, VkDebugReportObjectTypeEXT, uint64_t, size_t, int32_t,
-                      const char* layerPrefix, const char* message)
+rhi::DeviceCreateInfo toCreateInfo(const GraphicsConfig& c)
 {
-    // Qt routes VK_EXT_debug_utils messages through this filter with flags == 0
-    // (severity is not forwarded), so anything that reaches us counts as a
-    // problem. The layer only reports warnings/errors here.
-    (void)flags;
-    const char* text0 = message ? message : "";
-    // Known Qt 6.12 QRhi-internal issue, not caused by MVX: textures are created
-    // with initialLayout PREINITIALIZED and optimal tiling. Logged, not counted.
-    const bool knownQtIssue = std::strstr(text0, "VUID-VkImageCreateInfo-initialLayout-12478") != nullptr;
-    const bool isError = !knownQtIssue;
-    std::lock_guard lock(g_sinkMutex);
-    for (auto& s : g_sinks) {
-        if (!knownQtIssue)
-            s.counter->fetch_add(1);
-        const std::string text = std::string(layerPrefix ? layerPrefix : "vk") + ": " + (message ? message : "");
-        if (isError)
-            s.log.error(text);
-        else
-            s.log.warning(text);
-    }
-    return false; // let Qt print it too
+    rhi::DeviceCreateInfo info;
+    info.applicationName = c.applicationName;
+    info.validation = c.validationEnabled;
+    info.debugMarkers = c.debugMarkers;
+    info.adapterIndex = c.adapterIndex;
+    info.instanceExtensions = c.instanceExtensions;
+    info.deviceExtensions = c.deviceExtensions;
+    info.queueFamilyCanPresent = c.queueFamilyCanPresent;
+    return info;
 }
 
 } // namespace
 
-std::vector<AdapterInfo> GraphicsContext::enumerateAdapters()
+std::vector<AdapterInfo> GraphicsContext::enumerateAdapters(const GraphicsConfig& config)
 {
     std::vector<AdapterInfo> out;
-    QVulkanInstance inst;
-    inst.setExtensions(QRhiVulkanInitParams::preferredInstanceExtensions());
-    if (!inst.create())
-        return out;
-    QRhiVulkanInitParams params;
-    params.inst = &inst;
-    const auto adapters = QRhi::enumerateAdapters(QRhi::Vulkan, &params);
-    int i = 0;
-    for (auto* a : adapters) {
-        const QRhiDriverInfo info = a->info();
-        out.push_back({i++, info.deviceName.toStdString(), info.deviceType == QRhiDriverInfo::DiscreteDevice});
-    }
-    qDeleteAll(adapters);
+    for (const auto& a : rhi::Device::enumerateAdapters(toCreateInfo(config)))
+        out.push_back({a.index, a.info.deviceName, a.info.deviceType == rhi::DriverInfo::Discrete});
     return out;
 }
 
@@ -82,150 +37,137 @@ Result<std::unique_ptr<GraphicsContext>> GraphicsContext::createOwned(const Grap
 {
     if (config.backend != Backend::Vulkan)
         return makeError(ErrorCode::Unsupported, "only the Vulkan backend is supported");
-    if (!QGuiApplication::instance())
-        return makeError(ErrorCode::GraphicsInitFailed,
-                         "an owned graphics context requires a QGuiApplication (QVulkanInstance needs a platform integration)");
 
     std::unique_ptr<GraphicsContext> ctx(new GraphicsContext);
     ctx->m_log = log.withCategory("graphics");
     ctx->m_ownership = ContextOwnership::Owned;
-    ctx->m_instance = std::make_unique<QVulkanInstance>();
-    QVulkanInstance& inst = *ctx->m_instance;
 
-    inst.setExtensions(QRhiVulkanInitParams::preferredInstanceExtensions());
-    if (config.validationEnabled) {
-        const QByteArray layer = "VK_LAYER_KHRONOS_validation";
-        const auto layers = inst.supportedLayers();
-        const bool available = std::any_of(layers.begin(), layers.end(),
-                                           [&](const QVulkanLayer& l) { return l.name == layer; });
-        if (available) {
-            inst.setLayers({layer});
-            ctx->m_validationActive = true;
-        } else {
-            ctx->m_log.warning("validation requested but VK_LAYER_KHRONOS_validation is not installed");
+    rhi::DeviceCreateInfo info = toCreateInfo(config);
+    GraphicsContext* raw = ctx.get();
+    info.messageCallback = [raw](int severity, const std::string& message) {
+        if (severity == 3) { // notice from MVX itself, not a validation finding
+            raw->m_log.warning(message);
+        } else if (severity >= 1) {
+            raw->m_validationCount.fetch_add(1);
+            if (severity >= 2)
+                raw->m_log.error("vulkan: " + message);
+            else
+                raw->m_log.warning("vulkan: " + message);
         }
+    };
+
+    std::string error;
+    ctx->m_device = rhi::Device::create(info, &error);
+    if (!ctx->m_device) {
+        if (config.adapterIndex >= 0 && config.adapterIndex >= static_cast<int>(enumerateAdapters(config).size()))
+            return makeError(ErrorCode::InvalidConfiguration, error.empty() ? "adapterIndex out of range" : error);
+        return makeError(ErrorCode::GraphicsInitFailed, error.empty() ? "Vulkan device creation failed" : error);
     }
-
-    if (ctx->m_validationActive) {
-        std::lock_guard lock(g_sinkMutex);
-        ctx->m_validationSinkId = g_nextSinkId++;
-        g_sinks.push_back({ctx->m_validationSinkId, ctx->m_log, &ctx->m_validationCount});
-        inst.installDebugOutputFilter(&validationFilter);
-    }
-
-    if (!inst.create())
-        return makeError(ErrorCode::GraphicsInitFailed, "QVulkanInstance::create failed (is a Vulkan driver installed?)");
-
-    QRhiVulkanInitParams params;
-    params.inst = &inst;
-
-    QRhi::Flags flags;
-    if (config.debugMarkers)
-        flags |= QRhi::EnableDebugMarkers;
-
-    // Adapter selection.
-    const auto adapters = QRhi::enumerateAdapters(QRhi::Vulkan, &params);
-    if (adapters.isEmpty())
-        return makeError(ErrorCode::GraphicsInitFailed, "no Vulkan adapters found");
-    int chosen = -1;
-    if (config.adapterIndex >= 0) {
-        if (config.adapterIndex >= adapters.size()) {
-            qDeleteAll(adapters);
-            return makeError(ErrorCode::InvalidConfiguration,
-                             "adapterIndex " + std::to_string(config.adapterIndex) + " out of range (" +
-                                 std::to_string(adapters.size()) + " adapters)");
-        }
-        chosen = config.adapterIndex;
-    } else {
-        chosen = 0;
-        for (int i = 0; i < adapters.size(); ++i)
-            if (adapters[i]->info().deviceType == QRhiDriverInfo::DiscreteDevice) {
-                chosen = i;
-                break;
-            }
-    }
-    ctx->m_rhi = QRhi::create(QRhi::Vulkan, &params, flags, nullptr, adapters[chosen]);
-    qDeleteAll(adapters);
-    if (!ctx->m_rhi)
-        return makeError(ErrorCode::GraphicsInitFailed, "QRhi::create(Vulkan) failed");
-
+    ctx->m_validationActive = config.validationEnabled && ctx->m_device->validationActive();
     ctx->queryCapabilities();
-    ctx->m_log.info("Vulkan QRhi created on '" + ctx->m_caps.deviceName + "'" +
+    ctx->m_log.info("Vulkan device created on '" + ctx->m_caps.deviceName + "'" +
                     (ctx->m_validationActive ? " (validation on)" : ""));
     return ctx;
 }
 
-Result<std::unique_ptr<GraphicsContext>> GraphicsContext::borrow(QRhi* rhi, Log log)
+Result<std::unique_ptr<GraphicsContext>> GraphicsContext::adopt(const rhi::NativeDeviceHandles& handles, Log log)
 {
-    if (!rhi)
-        return makeError(ErrorCode::InvalidArgument, "borrow(): null QRhi");
-    if (rhi->backend() != QRhi::Vulkan)
-        return makeError(ErrorCode::Unsupported,
-                         std::string("the host QRhi uses the '") + rhi->backendName() + "' backend; MVX requires Vulkan");
     std::unique_ptr<GraphicsContext> ctx(new GraphicsContext);
     ctx->m_log = log.withCategory("graphics");
     ctx->m_ownership = ContextOwnership::Borrowed;
-    ctx->m_rhi = rhi;
+    std::string error;
+    ctx->m_device = rhi::Device::adopt(handles, &error);
+    if (!ctx->m_device)
+        return makeError(ErrorCode::GraphicsInitFailed, error.empty() ? "adopting the Vulkan device failed" : error);
     ctx->queryCapabilities();
-    ctx->m_log.info("borrowed Vulkan QRhi on '" + ctx->m_caps.deviceName + "'");
+    ctx->m_log.info("adopted Vulkan device '" + ctx->m_caps.deviceName + "'");
     return ctx;
 }
 
 void GraphicsContext::queryCapabilities()
 {
-    const QRhiDriverInfo info = m_rhi->driverInfo();
-    m_caps.deviceName = info.deviceName.toStdString();
-    m_caps.discreteGpu = info.deviceType == QRhiDriverInfo::DiscreteDevice;
-    m_caps.compute = m_rhi->isFeatureSupported(QRhi::Compute);
-    m_caps.threeDimensionalTextures = m_rhi->isFeatureSupported(QRhi::ThreeDimensionalTextures);
-    m_caps.nonFillPolygonMode = m_rhi->isFeatureSupported(QRhi::NonFillPolygonMode);
-    m_caps.timestamps = m_rhi->isFeatureSupported(QRhi::Timestamps);
-    m_caps.multiView = m_rhi->isFeatureSupported(QRhi::MultiView);
-    m_caps.maxTextureSize = m_rhi->resourceLimit(QRhi::TextureSizeMax);
-    m_caps.maxColorAttachments = m_rhi->resourceLimit(QRhi::MaxColorAttachments);
-    m_caps.framesInFlight = m_rhi->resourceLimit(QRhi::FramesInFlight);
-    m_caps.uniformBufferAlignment = m_rhi->ubufAlignment();
+    const rhi::DriverInfo info = m_device->driverInfo();
+    m_caps.deviceName = info.deviceName;
+    m_caps.discreteGpu = info.deviceType == rhi::DriverInfo::Discrete;
+    m_caps.compute = m_device->isFeatureSupported(rhi::Feature::Compute);
+    m_caps.threeDimensionalTextures = m_device->isFeatureSupported(rhi::Feature::ThreeDimensionalTextures);
+    m_caps.nonFillPolygonMode = m_device->isFeatureSupported(rhi::Feature::NonFillPolygonMode);
+    m_caps.timestamps = m_device->isFeatureSupported(rhi::Feature::Timestamps);
+    m_caps.multiView = m_device->isFeatureSupported(rhi::Feature::MultiView);
+    m_caps.maxTextureSize = m_device->resourceLimit(rhi::ResourceLimit::TextureSizeMax);
+    m_caps.maxColorAttachments = m_device->resourceLimit(rhi::ResourceLimit::MaxColorAttachments);
+    m_caps.framesInFlight = m_device->resourceLimit(rhi::ResourceLimit::FramesInFlight);
+    m_caps.uniformBufferAlignment = m_device->ubufAlignment();
 }
 
 GraphicsContext::~GraphicsContext()
 {
-    if (m_ownership == ContextOwnership::Owned) {
-        delete m_rhi; // before the QVulkanInstance member goes away
-        m_rhi = nullptr;
-        if (m_validationSinkId) {
-            std::lock_guard lock(g_sinkMutex);
-            std::erase_if(g_sinks, [&](const ValidationSink& s) { return s.id == m_validationSinkId; });
-        }
+    // Resources are released by the device. An owned device is destroyed here; an adopted one is only
+    // detached (its Vulkan objects stay with the host).
+    m_device.reset();
+}
+
+namespace {
+
+Error frameError(rhi::Device::FrameOpResult r, const char* what)
+{
+    switch (r) {
+    case rhi::Device::FrameOpDeviceLost: return makeError(ErrorCode::Internal, std::string("device lost in ") + what);
+    case rhi::Device::FrameOpSwapChainOutOfDate: return makeError(ErrorCode::Unsupported, "swapchain out of date");
+    default: return makeError(ErrorCode::Internal, std::string(what) + " failed");
     }
 }
 
-std::uint64_t GraphicsContext::validationMessageCount() const noexcept
-{
-    return m_validationCount.load();
-}
+} // namespace
 
-Result<QRhiCommandBuffer*> GraphicsContext::beginOffscreenFrame()
+Result<rhi::CommandBuffer*> GraphicsContext::beginOffscreenFrame()
 {
-    if (m_inFrame)
-        return makeError(ErrorCode::InvalidArgument, "an offscreen frame is already active");
-    QRhiCommandBuffer* cb = nullptr;
-    const auto r = m_rhi->beginOffscreenFrame(&cb);
-    if (r != QRhi::FrameOpSuccess)
-        return makeError(ErrorCode::Internal, r == QRhi::FrameOpDeviceLost ? "device lost in beginOffscreenFrame"
-                                                                           : "beginOffscreenFrame failed");
-    m_inFrame = true;
+    rhi::CommandBuffer* cb = nullptr;
+    const auto r = m_device->beginOffscreenFrame(&cb);
+    if (r != rhi::Device::FrameOpSuccess)
+        return frameError(r, "beginOffscreenFrame (is a frame already active, or is the context adopted without a queue?)");
     return cb;
 }
 
 Result<void> GraphicsContext::endOffscreenFrame()
 {
-    if (!m_inFrame)
-        return makeError(ErrorCode::InvalidArgument, "no offscreen frame is active");
-    m_inFrame = false;
-    const auto r = m_rhi->endOffscreenFrame();
-    if (r != QRhi::FrameOpSuccess)
-        return makeError(ErrorCode::Internal, r == QRhi::FrameOpDeviceLost ? "device lost in endOffscreenFrame"
-                                                                           : "endOffscreenFrame failed");
+    const auto r = m_device->endOffscreenFrame();
+    if (r != rhi::Device::FrameOpSuccess)
+        return frameError(r, "endOffscreenFrame");
+    return {};
+}
+
+Result<rhi::CommandBuffer*> GraphicsContext::beginHostedFrame(void* vkCommandBuffer)
+{
+    rhi::CommandBuffer* cb = nullptr;
+    const auto r = m_device->beginHostedFrame(vkCommandBuffer, &cb);
+    if (r != rhi::Device::FrameOpSuccess)
+        return frameError(r, "beginHostedFrame");
+    return cb;
+}
+
+Result<void> GraphicsContext::endHostedFrame()
+{
+    const auto r = m_device->endHostedFrame();
+    if (r != rhi::Device::FrameOpSuccess)
+        return frameError(r, "endHostedFrame");
+    return {};
+}
+
+Result<rhi::CommandBuffer*> GraphicsContext::beginSwapChainFrame(rhi::SwapChain& sc)
+{
+    rhi::CommandBuffer* cb = nullptr;
+    const auto r = m_device->beginFrame(&sc, &cb);
+    if (r != rhi::Device::FrameOpSuccess)
+        return frameError(r, "beginFrame");
+    return cb;
+}
+
+Result<void> GraphicsContext::endSwapChainFrame(rhi::SwapChain& sc)
+{
+    const auto r = m_device->endFrame(&sc);
+    if (r != rhi::Device::FrameOpSuccess)
+        return frameError(r, "endFrame");
     return {};
 }
 
