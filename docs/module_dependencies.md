@@ -32,11 +32,14 @@ flowchart BT
     Imaging --> Core
     Csg --> Rendering
     Volume --> Rendering
+    Annotation --> Engine
+    Annotation --> Geometry
     Volume --> Imaging
     Picking --> Rendering
     Medical --> Imaging
     QtQuick --> Engine
     QtQuick --> Csg
+    QtQuick --> Annotation
 ```
 
 | Target | Public link dependencies | Third-party |
@@ -50,6 +53,7 @@ flowchart BT
 | `MVX::Imaging` | Core | – |
 | `MVX::Volume` | Rendering, Imaging | Qt6::ShaderTools (build time) |
 | `MVX::Csg` | Rendering | Qt6::ShaderTools (build time) |
+| `MVX::Annotation` | Engine, Rendering, Geometry | Qt6::ShaderTools (build time) |
 | `MVX::Medical` | Imaging | – |
 
 Notes:

@@ -31,6 +31,7 @@ option(MVX_BUILD_IMAGING     "Build MVX::Imaging (image volumes, coordinate fram
 option(MVX_BUILD_VOLUME      "Build MVX::Volume (GPU volume rendering; needs Imaging)"         ON)
 option(MVX_BUILD_PICKING     "Build MVX::Picking (not implemented yet)" OFF)
 option(MVX_BUILD_MEDICAL     "Build MVX::Medical (measurements; needs Imaging)"               ON)
+option(MVX_BUILD_ANNOTATION  "Build MVX::Annotation (points, lines, planes, text, gizmos... for surgical screens)" ON)
 option(MVX_ENABLE_NATIVE_VULKAN_INTEROP "Native Vulkan interop (not implemented yet)" OFF)
 option(MVX_ENABLE_DICOM      "DICOM adapter (not implemented yet)"      OFF)
 option(MVX_ENABLE_NIFTI      "NIfTI adapter (not implemented yet)"      OFF)

@@ -81,6 +81,14 @@ struct Callbacks {
     /// Click inside the 3D view: pixel in view coordinates (top-left origin, matching PickOptions::pixel
     /// together with viewSize()) and GLFW_MOUSE_BUTTON_*.
     std::function<void(Point, int button)> onClick;
+    /// Raw pointer events for interactive tools such as a transform gizmo. Pixels are view coordinates (top-left
+    /// origin, the same space as onClick) of `view` (0, or 1 with a second view).
+    /// onPointerMove: every frame the pointer is over a view, and every frame of a captured drag (also outside the view).
+    std::function<void(int view, Point)> onPointerMove;
+    /// onPointerPress: a button went down over a view. Return true to capture the pointer: camera orbit/pan are
+    /// suppressed and onPointerMove / onPointerRelease follow until the button is released.
+    std::function<bool(int view, Point, int button)> onPointerPress;
+    std::function<void(int view, Point, int button)> onPointerRelease;
     /// Key press (GLFW_KEY_*), not delivered while a UI text field has the keyboard. Escape quits.
     std::function<void(int key)> onKey;
     /// Per-frame RenderOptions (clip planes, layer mask...), called once per view with `viewIndex` preset to

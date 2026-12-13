@@ -8,6 +8,7 @@
 
 #include <QtQml/qqml.h>
 
+#include <mvx/qtquick/AnnotationViews.hpp>
 #include <mvx/qtquick/CsgVisualizer.hpp>
 #include <mvx/qtquick/MeshView.hpp>
 #include <mvx/qtquick/OrbitCameraController.hpp>
@@ -21,6 +22,18 @@ void registerQmlTypes(const char* uri, int major, int minor)
     qmlRegisterType<Session>(uri, major, minor, "Session");
     qmlRegisterType<SceneWindow>(uri, major, minor, "SceneWindow");
     qmlRegisterType<MeshView>(uri, major, minor, "MeshView");
+    qmlRegisterType<PointView>(uri, major, minor, "PointView");
+    qmlRegisterType<LineView>(uri, major, minor, "LineView");
+    qmlRegisterType<PolylineView>(uri, major, minor, "PolylineView");
+    qmlRegisterType<PlaneView>(uri, major, minor, "PlaneView");
+    qmlRegisterType<ArrowView>(uri, major, minor, "ArrowView");
+    qmlRegisterType<TextView>(uri, major, minor, "TextView");
+    qmlRegisterType<PointCloudView>(uri, major, minor, "PointCloudView");
+    qmlRegisterType<ScalarFieldView>(uri, major, minor, "ScalarFieldView");
+    qmlRegisterType<OrientationMarker>(uri, major, minor, "OrientationMarker");
+    qmlRegisterType<MeasurementView>(uri, major, minor, "MeasurementView");
+    qmlRegisterType<CrosshairView>(uri, major, minor, "CrosshairView");
+    qmlRegisterType<TransformGizmo>(uri, major, minor, "TransformGizmo");
     qmlRegisterType<CsgVisualizer>(uri, major, minor, "CSGVisualizer");
     qmlRegisterUncreatableType<OrbitCameraController>(uri, major, minor, "OrbitCameraController",
                                                       "created by Session");

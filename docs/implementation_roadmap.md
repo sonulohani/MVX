@@ -14,6 +14,7 @@ work lands.
 | 6 | Medical: `Imaging`, `Volume` (3D textures, ray marching, transfer functions, window/level), MPR, GPU slicing, landmarks, measurements, LPS/RAS utilities | done (see [medical_imaging_and_volume.md](medical_imaging_and_volume.md)); DICOM/NIfTI loaders and a Qt Quick wrapper are not included; bricked volume streaming is in [volume_streaming.md](volume_streaming.md) |
 | 7 | Depth peeling, synchronized MPR views, line overlays, large-volume downsampling | done (see [depth_peeling_and_mpr_views.md](depth_peeling_and_mpr_views.md)); A-buffer and a Qt Quick volume wrapper are not included |
 | 7b | GPU CSG preview (`MVX::Csg`): cut/paint of a base by up to 15 tools per base, per-pixel fragment storage, Qt Quick `CSGVisualizer` | done (see [gpu_csg.md](gpu_csg.md)); CSG picking and surface coordinates done; no scene-wide OIT |
+| 7c | Visualization primitives (`MVX::Annotation`): point, line, polyline, plane, arrow, text, point cloud, scalar-field heat map, transform gizmo, orientation marker, measurement, crosshair; Qt Quick wrappers; native and Qt examples | done (see [annotations.md](annotations.md)) |
 | 8 | Profiling hooks, budgets and eviction, pipeline cache, pooling, async uploads, benchmarks, packaging, API freeze | planned |
 
 ## Known simplifications done (honest list)

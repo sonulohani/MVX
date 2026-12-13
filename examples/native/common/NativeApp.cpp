@@ -245,6 +245,9 @@ struct NativeApp::Impl {
     // pointer state
     bool dragInView = false, prevDown = false;
     int dragView = 0;   // which view the current drag steers (0, or 1 with a second view)
+    bool captured = false;              // a Callbacks::onPointerPress took the pointer
+    int captureButton = 0, captureView = 0;
+    std::array<bool, 3> buttonWasDown{};
     std::array<bool, 3> pressed{};
     std::array<double, 3> pressX{}, pressY{};
 
@@ -640,7 +643,37 @@ int NativeApp::run(Callbacks cb)
             s.dragView = hoverView;
         }
         s.prevDown = down;
-        s.input->setEnabled(s.dragInView || (viewHovered && !down));
+        {
+            auto viewPixel = [&](int view) {
+                const Point origin = view == 1 && s.second ? s.viewOriginPx2 : s.viewOriginPx;
+                return Point(int(std::floor(cx * s.scaleX)) - origin.x(), int(std::floor(cy * s.scaleY)) - origin.y());
+            };
+            if (s.captured) {
+                const Point p = viewPixel(s.captureView);
+                if (cb.onPointerMove)
+                    cb.onPointerMove(s.captureView, p);
+                if (glfwGetMouseButton(s.window, s.captureButton) != GLFW_PRESS) {
+                    s.captured = false;
+                    if (cb.onPointerRelease)
+                        cb.onPointerRelease(s.captureView, p, s.captureButton);
+                }
+            } else {
+                if (viewHovered && cb.onPointerMove)
+                    cb.onPointerMove(hoverView, viewPixel(hoverView));
+                for (int b = 0; b < 3; ++b) {
+                    const bool isDown = glfwGetMouseButton(s.window, b) == GLFW_PRESS;
+                    if (isDown && !s.buttonWasDown[std::size_t(b)] && viewHovered && cb.onPointerPress &&
+                        cb.onPointerPress(hoverView, viewPixel(hoverView), b)) {
+                        s.captured = true;
+                        s.captureButton = b;
+                        s.captureView = hoverView;
+                    }
+                }
+            }
+            for (int b = 0; b < 3; ++b)
+                s.buttonWasDown[std::size_t(b)] = glfwGetMouseButton(s.window, b) == GLFW_PRESS;
+        }
+        s.input->setEnabled(!s.captured && (s.dragInView || (viewHovered && !down)));
         {
             const int active = s.dragInView ? s.dragView : hoverView;
             s.input->update(active == 1 ? s.orbit2 : s.orbit, s.cameraComponent.fovY,

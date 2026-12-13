@@ -6,6 +6,8 @@
 
 #include <mvx/qtquick/SceneWindow.hpp>
 
+#include <mvx/annotation/Annotation.hpp>
+
 #include <QMouseEvent>
 #include <QWheelEvent>
 #include <QtQuick/QQuickWindow>
@@ -212,6 +214,7 @@ private:
         builder.addSceneExtractor(csgSceneExtractor(m_session->meshLibrary()));
         builder.addRenderer<CsgRenderer>();
         builder.setRenderGraph(makeCsgRenderGraph());
+        addAnnotations(builder);   // the visualization primitives (PointView, LineView ... TransformGizmo)
         if (const auto setup = m_session->engineSetup())
             setup(builder);
         auto engine = builder.build();
