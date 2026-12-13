@@ -4,6 +4,7 @@
 // This file is part of MVX and is licensed under the MIT License.
 // See the LICENSE file in the project root for the full license text.
 
+#include <algorithm>
 #include <mvx/engine/Engine.hpp>
 
 #include <chrono>
@@ -44,6 +45,21 @@ Result<void> Engine::setRenderGraph(RenderGraph graph)
     m_compiled = std::make_shared<CompiledRenderGraph>(std::move(compiled).value());
     m_graphJustCompiled = true;
     return {};
+}
+
+void Engine::setTransparency(TransparencyMode mode, int depthPeelLayers)
+{
+    depthPeelLayers = std::clamp(depthPeelLayers, 1, 8);
+    if (m_config.rendering.transparency == mode && m_config.rendering.depthPeelLayers == depthPeelLayers)
+        return;
+    m_config.rendering.transparency = mode;
+    m_config.rendering.depthPeelLayers = depthPeelLayers;
+    // The targets of the previous mode are rebuilt on demand (oitFor / peelFor); a peel target also rebuilds when
+    // only the layer count changed.
+    m_oit.reset();
+    m_peel.reset();
+    m_oitWarned = false;
+    m_peelWarned = false;
 }
 
 std::shared_ptr<const SceneRenderData> Engine::extract(Scene& scene)

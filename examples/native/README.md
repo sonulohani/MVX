@@ -54,6 +54,10 @@ the view index (0 or 1), and `onRenderOptions` is called once per view with `vie
 `RenderOptions::layerMask` to show different entities per view). `multi_view` uses it. The GLFW-only mode
 has a single view.
 
+With `AppOptions::secondViewOwnEngine = true` the second view is rendered by its own `Engine` that shares the
+first engine's device, meshes and volume textures (`EngineBuilder::shareResourcesWith`, ADR-0014): the `setup`
+callback of `init()` runs for both engines and `engine(1)` returns the second one. `shared_views` uses it.
+
 ## Example list
 
 | Native example | Qt Quick counterpart |
@@ -65,3 +69,5 @@ has a single view.
 | `mvx_native_bone_picker` | `examples/qtquick/bone_picker` |
 | `mvx_native_nrrd_viewer` | `examples/qtquick/nrrd_viewer` (one view at a time instead of 2x2) |
 | `mvx_native_streaming_viewer` | `examples/qtquick/streaming_viewer` |
+| `mvx_native_transparency_viewer` | `examples/qtquick/transparency_viewer` (unified transparency, mesh-volume compositing, CSG picking) |
+| `mvx_native_shared_views` | `examples/qtquick/shared_views` (shared GPU resources across views) |

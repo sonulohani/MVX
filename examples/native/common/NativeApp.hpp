@@ -65,6 +65,10 @@ struct AppOptions {
     /// ImGui mode only (ignored otherwise, see hasSecondView()): a second independent 3D view (own camera and
     /// orbit, same Scene) right of the first; the 3D area is split in two. Index 1 in the `view` parameters.
     bool secondView = false;
+    /// With a second view: render it with its own Engine that shares the first engine's device, meshes and volume
+    /// textures (EngineBuilder::shareResourcesWith, docs/adr/0014-shared-gpu-resources.md) instead of drawing both
+    /// views with one engine. `setup` runs for both engines; see engine(1).
+    bool secondViewOwnEngine = false;
 };
 
 struct Callbacks {
@@ -109,6 +113,9 @@ public:
     void setHelp(std::string help);
 
     [[nodiscard]] Engine& engine() noexcept;
+    /// The engine that renders `view`: the second view's own engine with AppOptions::secondViewOwnEngine
+    /// (and a second view), otherwise engine().
+    [[nodiscard]] Engine& engine(int view) noexcept;
     [[nodiscard]] GraphicsContext& graphics() noexcept;
     [[nodiscard]] Scene& scene() noexcept;
     /// `view` 1 is the second view (only valid when hasSecondView()).

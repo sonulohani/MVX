@@ -63,6 +63,12 @@ public:
     Engine& operator=(const Engine&) = delete;
 
     [[nodiscard]] const EngineConfig& config() const noexcept { return m_config; }
+    /// Switches the translucency mode (and the peel layer count, clamped to 1..8) between frames. Takes effect
+    /// with the next render. The render graph must contain the translucent passes of every mode (the default
+    /// graphs of a single mode do not; use makeCsgRenderGraph() or addTranslucentPassesForAllModes()), otherwise the
+    /// other modes draw nothing for translucent surfaces. WeightedBlended and DepthPeeling still need a
+    /// single-sampled target; otherwise the engine falls back to Sorted with a warning.
+    void setTransparency(TransparencyMode mode, int depthPeelLayers);
     [[nodiscard]] GraphicsContext& graphics() noexcept { return *m_graphics; }
     /// Device-wide GPU state of this engine's device (pass it to EngineBuilder::useSharedResources, or use
     /// EngineBuilder::shareResourcesWith, to let another engine share meshes, volumes and accounting).

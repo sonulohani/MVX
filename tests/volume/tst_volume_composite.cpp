@@ -23,6 +23,7 @@
 #include <mvx/engine/EngineBuilder.hpp>
 #include <mvx/imaging/Phantom.hpp>
 #include <mvx/rendering/MeshRenderer.hpp>
+#include <mvx/rendering/Passes.hpp>
 #include <mvx/volume/VolumeRenderer.hpp>
 
 using namespace mvx;
@@ -75,7 +76,7 @@ struct Rig {
     int size = 128;
 };
 
-bool setupRig(Rig& rig, TransparencyMode mode, int samples = 1)
+bool setupRig(Rig& rig, TransparencyMode mode, int samples = 1, bool allModesGraph = false)
 {
     EngineConfig cfg;
     cfg.graphics = test::testGraphicsConfig();
@@ -86,6 +87,12 @@ bool setupRig(Rig& rig, TransparencyMode mode, int samples = 1)
     builder.addExtractor<VolumeComponent, VolumeItem>(volumeExtractor());
     builder.addRenderer<MeshRenderer>();
     builder.addRenderer(std::make_unique<VolumeRenderer>(rig.library));
+    if (allModesGraph) {   // the translucent passes of every mode: Engine::setTransparency can switch between them
+        RenderGraph g;
+        g.addPass<OpaquePass>(g.viewColor(), g.viewDepth());
+        addTranslucentPassesForAllModes(g);
+        builder.setRenderGraph(std::move(g));
+    }
     auto e = builder.build();
     if (!e) {
         qWarning() << QString::fromStdString(e.error().message);
@@ -293,6 +300,32 @@ private slots:
     }
 
     // ---- (b) a translucent mesh inside, in front of and behind the volume -----------------------------------------
+    void switchingTheModeAtRuntimeMatchesAnEngineBuiltInThatMode_data() { modes(); }
+    void switchingTheModeAtRuntimeMatchesAnEngineBuiltInThatMode()
+    {
+        QFETCH(TransparencyMode, mode);
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        auto populate = [](Rig& rig) {
+            addBox(rig, {90, 90, 2}, {0, 0, 40}, {0.1f, 0.9f, 0.1f, 1.0f}, 0.5f);
+            addBox(rig, {50, 50, 2}, {10, 5, -30}, {0.9f, 0.1f, 0.1f, 1.0f}, 0.4f);
+        };
+        Rig live, fresh;
+        QVERIFY(setupRig(live, TransparencyMode::Sorted, 1, true));
+        QVERIFY(setupRig(fresh, mode, 1, true));
+        populate(live);
+        populate(fresh);
+        (void)render(live);   // a frame in the original mode first
+        live.engine->setTransparency(mode, 4);
+        QCOMPARE(live.engine->config().rendering.transparency, mode);
+        const Image switched = render(live);
+        const Image reference = render(fresh);
+        QVERIFY(switched.width == 128 && reference.width == 128);
+        const auto changed = changedPixels(switched, reference);
+        QCOMPARE(int(std::count(changed.begin(), changed.end(), true)), 0);
+        QCOMPARE((qulonglong)live.engine->graphics().validationMessageCount(), (qulonglong)0);
+    }
+
     void translucentMeshAndVolumeAreOrderedPerPixel_data() { modes(); }
     void translucentMeshAndVolumeAreOrderedPerPixel()
     {

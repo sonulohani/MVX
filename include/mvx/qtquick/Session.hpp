@@ -50,7 +50,9 @@ public:
     void setCameraComponent(const CameraComponent& camera);
 
     /// Configuration applied to every engine built for this session. Set both
-    /// before the first view is shown; later changes apply to new engines only.
+    /// before the first view is shown; later changes apply to new engines only, except
+    /// `rendering.transparency` and `rendering.depthPeelLayers`, which running views pick up
+    /// at their next frame (see Engine::setTransparency).
     void setEngineConfig(EngineConfig config);
     [[nodiscard]] EngineConfig engineConfig() const;
     void setEngineSetup(EngineSetup setup);

@@ -61,8 +61,12 @@ protected:
         m_camera = m_session->camera();
         if (!m_engine)
             ensureEngine();
-        if (m_engine)
+        if (m_engine) {
+            // The session's translucency settings can change while the view lives (Engine::setTransparency).
+            const RenderConfig& wanted = m_session->engineConfig().rendering;
+            m_engine->setTransparency(wanted.transparency, wanted.depthPeelLayers);
             m_snapshot = m_engine->extract(m_session->scene()); // GUI thread is blocked here
+        }
         QString sceneError;
         if (m_snapshot) {
             for (const std::string& d : m_snapshot->diagnostics)
@@ -154,6 +158,10 @@ private:
                             const QVector3D p = hit ? QVector3D(float(hit->position.x), float(hit->position.y),
                                                                 float(hit->position.z))
                                                     : QVector3D();
+                            if (hit) {
+                                const QVector3D n(float(hit->normal.x), float(hit->normal.y), float(hit->normal.z));
+                                emit owner->pickedSurface(id, int(hit->surface), hit->tool.id, n, hit->hasNormal);
+                            }
                             emit owner->picked(id, hit.has_value(), p, hit ? hit->entity.id : 0u);
                         }
                     },

@@ -209,6 +209,7 @@ struct NativeApp::Impl {
     bool glfwReady = false;
     Scene scene;
     std::unique_ptr<Engine> engine;
+    std::unique_ptr<Engine> engine2;   // AppOptions::secondViewOwnEngine
     std::unique_ptr<glfw::WindowSurface> surface;
     std::unique_ptr<glfw::OrbitInput> input;
     std::unique_ptr<OffscreenTarget> viewTarget;
@@ -390,6 +391,7 @@ NativeApp::~NativeApp()
     m->viewTarget2.reset();
     m->input.reset();
     m->surface.reset();   // before the context it was created from
+    m->engine2.reset();
     m->engine.reset();
     if (m->window)
         glfwDestroyWindow(m->window);
@@ -469,6 +471,22 @@ bool NativeApp::init(EngineConfig config, const std::function<void(EngineBuilder
         return false;
     }
     m->engine = std::move(engine).value();
+    if (m->second && m->opt.secondViewOwnEngine) {
+        // A second engine over the same device: meshes, volume textures and accounting are shared.
+        EngineBuilder builder2;
+        builder2.setConfig(config);
+        builder2.setLogger(std::make_shared<StderrLogger>(LogLevel::Info));
+        builder2.shareResourcesWith(*m->engine);
+        builder2.addRenderer<MeshRenderer>();
+        if (setup)
+            setup(builder2);
+        auto engine2 = builder2.build();
+        if (!engine2) {
+            std::fprintf(stderr, "second engine creation failed: %s\n", engine2.error().message.c_str());
+            return false;
+        }
+        m->engine2 = std::move(engine2).value();
+    }
 
     auto surface = glfw::WindowSurface::create(m->engine->graphics(), m->window, m->opt.vsync);
     if (!surface) {
@@ -502,6 +520,7 @@ void NativeApp::setHelp(std::string help)
 }
 
 Engine& NativeApp::engine() noexcept { return *m->engine; }
+Engine& NativeApp::engine(int view) noexcept { return view == 1 && m->engine2 ? *m->engine2 : *m->engine; }
 GraphicsContext& NativeApp::graphics() noexcept { return m->engine->graphics(); }
 Scene& NativeApp::scene() noexcept { return m->scene; }
 Entity NativeApp::camera(int view) const noexcept { return view == 1 && m->second ? m->camera2 : m->camera; }
@@ -673,7 +692,8 @@ int NativeApp::run(Callbacks cb)
                 cb.onRenderOptions(ro2);
             ro2.readback = nullptr;
             ro2.viewIndex = 1;
-            auto stats2 = s.engine->render(s.scene, s.camera2, RenderTargetInfo::fromOffscreen(*s.viewTarget2), ro2);
+            Engine& engine2 = s.engine2 ? *s.engine2 : *s.engine;
+            auto stats2 = engine2.render(s.scene, s.camera2, RenderTargetInfo::fromOffscreen(*s.viewTarget2), ro2);
             if (!stats2)
                 std::fprintf(stderr, "[example] second view render failed: %s\n", stats2.error().message.c_str());
         }

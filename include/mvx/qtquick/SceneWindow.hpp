@@ -76,6 +76,11 @@ signals:
     /// Result of pick(): `hit` is false when no mesh is under the pixel. `point` is the world-space
     /// surface position and `entityId` matches `MeshView.entityId`.
     void picked(int requestId, bool hit, const QVector3D& point, uint entityId);
+    /// Emitted just before `picked` for a hit, with what a CSG pick adds: `surface` is an mvx::PickSurface value
+    /// (0 mesh, 1 CSG base, 2 CSG cut face, 3 CSG paint interior), `toolId` the entity id of the CSG tool (compare with `MeshView.entityId`; a null id when no tool is involved) and
+    /// `normal` the world-space outward normal of the result solid (valid when `hasNormal`; CSG hits only).
+    /// For CSG hits `entityId` of `picked` is the base entity.
+    void pickedSurface(int requestId, int surface, uint toolId, const QVector3D& normal, bool hasNormal);
 
 protected:
     QQuickRhiItemRenderer* createRenderer() override;

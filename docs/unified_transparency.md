@@ -53,3 +53,12 @@ uses the same rules and keeps brick skipping.
 
 Tests: `tests/volume/tst_volume_composite.cpp` (analytic colours for occluders, slabs in front/behind/inside, camera
 inside, slice, MSAA), `tests/csg/tst_render.cpp`, `tests/integration/tst_engine.cpp`, `tests/volume/tst_streaming.cpp`.
+
+## Switching the mode at runtime
+
+`EngineConfig::rendering.transparency` is the starting mode; `Engine::setTransparency(mode, depthPeelLayers)` changes it
+between frames (the Qt Quick `Session::setEngineConfig` does the same for running views). The render graph must hold
+the translucent passes of every mode (`makeCsgRenderGraph()` or `addTranslucentPassesForAllModes()`); a graph built
+for one mode draws nothing for the others. The transparency_viewer examples (`examples/native`, `examples/qtquick`)
+show all of it: a volume, translucent meshes, an opaque cylinder, a CSG solid and a line box, with a mode selector
+and a pick readout.
