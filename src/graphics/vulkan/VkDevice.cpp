@@ -311,7 +311,18 @@ void Device::Impl::destroyBufferNow(BufferAlloc& b)
 
 void Device::Impl::retire(std::function<void()> fn)
 {
-    slots[currentSlot].retired.push_back(std::move(fn));
+    if (!fn)
+        return;
+    {
+        std::lock_guard lock(retireMutex);
+        if (!slots.empty()) {
+            slots[currentSlot].retired.push_back(std::move(fn));
+            return;
+        }
+    }
+    // No frame slots (before initialisation or after teardown): nothing can be in flight, free at once.
+    if (device)
+        fn();
 }
 
 void Device::Impl::retireBuffer(BufferAlloc b)
@@ -395,7 +406,11 @@ void Device::Impl::recycleSlot(FrameSlot& slot)
 {
     completeReadbacks(slot);
     std::vector<std::function<void()>> retiredNow;
-    retiredNow.swap(slot.retired);
+    {
+        std::lock_guard lock(retireMutex);
+        retiredNow.swap(slot.retired);
+    }
+    // Run unlocked: a destroy callback may retire further objects (they land in the current slot).
     for (auto& fn : retiredNow)
         fn();
 }
@@ -435,12 +450,27 @@ void Device::Impl::destroyAll()
         return;
     vkDeviceWaitIdle(device);
     // Orphan live resources: their GPU objects are released now, later deletes are no-ops.
-    std::vector<Resource*> live(resources.begin(), resources.end());
+    std::vector<Resource*> live;
+    {
+        std::lock_guard lock(resourcesMutex);
+        live.assign(resources.begin(), resources.end());
+    }
+    if (!live.empty() && messageCallback) {
+        // Owners are expected to release their resources before the device; report what was left behind.
+        std::string names;
+        for (std::size_t i = 0; i < live.size() && i < 8; ++i)
+            names += (i ? ", " : "") + (live[i]->name().empty() ? std::string("<unnamed>") : live[i]->name());
+        messageCallback(3, std::to_string(live.size()) + " GPU resource(s) outlived their device and were released by it: "
+                               + names + (live.size() > 8 ? ", ..." : ""));
+    }
     for (Resource* r : live)
         r->destroy();
-    for (Resource* r : live)
-        r->m_device = nullptr;
-    resources.clear();
+    {
+        std::lock_guard lock(resourcesMutex);
+        for (Resource* r : live)
+            r->m_device = nullptr;
+        resources.clear();
+    }
     batchPool.clear();
     freeBatches.clear();
     cb.reset();
@@ -480,14 +510,20 @@ Device::Impl& implOf(Device& d) { return *d.impl(); }
 
 Resource::Resource(Device* device) : m_device(device)
 {
-    if (m_device)
-        m_device->impl()->resources.insert(this);
+    if (m_device) {
+        auto* impl = m_device->impl();
+        std::lock_guard lock(impl->resourcesMutex);
+        impl->resources.insert(this);
+    }
 }
 
 Resource::~Resource()
 {
-    if (m_device)
-        m_device->impl()->resources.erase(this);
+    if (m_device) {
+        auto* impl = m_device->impl();
+        std::lock_guard lock(impl->resourcesMutex);
+        impl->resources.erase(this);
+    }
 }
 
 // ----------------------------------------------------------------- Device ----
@@ -495,6 +531,21 @@ Resource::~Resource()
 Device::Device() : d(std::make_unique<Impl>()) {}
 
 Device::~Device() { d->destroyAll(); }
+
+Device::ResourceStats Device::resourceStats() const
+{
+    ResourceStats st;
+    {
+        std::lock_guard lock(d->resourcesMutex);
+        st.liveResources = d->resources.size();
+    }
+    std::lock_guard lock(d->retireMutex);
+    for (const auto& s : d->slots) {
+        st.pendingRetired += s.retired.size();
+        st.pendingReadbacks += s.readbacks.size();
+    }
+    return st;
+}
 
 bool Device::ownsDevice() const noexcept { return d->ownsDevice; }
 bool Device::validationActive() const noexcept { return d->validationActive; }

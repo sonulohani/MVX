@@ -20,6 +20,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_set>
 #include <variant>
@@ -256,6 +257,8 @@ struct Device::Impl {
 
     // live resources (for orphaning on device destruction)
     std::unordered_set<Resource*> resources;
+    mutable std::mutex resourcesMutex;   ///< guards `resources` (resources may be created/deleted on any thread)
+    mutable std::mutex retireMutex;      ///< guards every FrameSlot::retired list
     std::vector<std::unique_ptr<ResourceUpdateBatch>> batchPool;
     std::vector<ResourceUpdateBatch*> freeBatches;
 

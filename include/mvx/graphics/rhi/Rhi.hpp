@@ -780,6 +780,14 @@ public:
 
     /// Waits until the device is idle.
     void finish();
+
+    /// Resource-lifetime diagnostics (thread-safe snapshot).
+    struct ResourceStats {
+        std::size_t liveResources = 0;      ///< Resource objects created by this device and not yet deleted
+        std::size_t pendingRetired = 0;     ///< destroyed objects still waiting for their frames to complete
+        std::size_t pendingReadbacks = 0;   ///< readbacks not yet completed
+    };
+    [[nodiscard]] ResourceStats resourceStats() const;
     /// Number of frame slots advanced so far (any kind). Views that join an open host frame do not advance it.
     [[nodiscard]] std::uint64_t frameCount() const noexcept;
 
