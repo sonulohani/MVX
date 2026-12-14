@@ -285,6 +285,29 @@ std::uint64_t Sampler::nativeHandle() const { return reinterpret_cast<std::uint6
 
 VkSampler nativeSampler(const Sampler& s) { return s.impl()->sampler; }
 
+namespace {
+
+/// Re-points a tracked raw pointer: `self` stops depending on `from` and starts depending on `to`.
+void relink(Resource* self, const Resource* from, const Resource* to)
+{
+    if (!self->device() || from == to)
+        return;
+    auto* dv = self->device()->impl();
+    if (from)
+        dv->removeDependency(from, self);
+    if (to)
+        dv->addDependency(to, self);
+}
+
+/// `self` is going away: it no longer depends on `key`.
+void unlink(Resource* self, const Resource* key)
+{
+    if (self->device() && key)
+        self->device()->impl()->removeDependency(key, self);
+}
+
+} // namespace
+
 // ----------------------------------------------------- ShaderResourceBindings --
 
 ShaderResourceBindings::ShaderResourceBindings(Device* dev) : Resource(dev), d(std::make_unique<Impl>()) {}
@@ -467,7 +490,17 @@ TextureRenderTarget::TextureRenderTarget(Device* dev, TextureRenderTargetDescrip
     }
 }
 
-TextureRenderTarget::~TextureRenderTarget() { destroy(); }
+TextureRenderTarget::~TextureRenderTarget()
+{
+    destroy();
+    unlink(this, m_rp);
+}
+
+void TextureRenderTarget::setRenderPassDescriptor(RenderPassDescriptor* rp)
+{
+    relink(this, m_rp, rp);
+    m_rp = rp;
+}
 
 void TextureRenderTarget::destroy()
 {
@@ -665,7 +698,6 @@ bool TextureRenderTarget::create()
     keys.insert(keys.end(), d->resolveTextures.begin(), d->resolveTextures.end());
     if (d->depthTexture)
         keys.push_back(d->depthTexture);
-    keys.push_back(m_rp);
     for (const Resource* key : keys) {
         if (std::find(d->deps.begin(), d->deps.end(), key) != d->deps.end())
             continue;
@@ -783,7 +815,24 @@ VkPrimitiveTopology toTopology(GraphicsPipeline::Topology t)
 
 GraphicsPipeline::GraphicsPipeline(Device* dev) : Resource(dev), d(std::make_unique<Impl>()) {}
 
-GraphicsPipeline::~GraphicsPipeline() { destroy(); }
+GraphicsPipeline::~GraphicsPipeline()
+{
+    destroy();
+    unlink(this, m_srb);
+    unlink(this, m_rp);
+}
+
+void GraphicsPipeline::setShaderResourceBindings(ShaderResourceBindings* srb)
+{
+    relink(this, m_srb, srb);
+    m_srb = srb;
+}
+
+void GraphicsPipeline::setRenderPassDescriptor(RenderPassDescriptor* rp)
+{
+    relink(this, m_rp, rp);
+    m_rp = rp;
+}
 
 void GraphicsPipeline::dependencyReleased(const Resource* key, bool deleted)
 {
@@ -796,8 +845,6 @@ void GraphicsPipeline::dependencyReleased(const Resource* key, bool deleted)
         m_srb = nullptr;
     if (static_cast<const Resource*>(m_rp) == key)
         m_rp = nullptr;
-    if (d->rp == key)
-        d->rp = nullptr;
 }
 
 void GraphicsPipeline::destroy()
@@ -805,10 +852,7 @@ void GraphicsPipeline::destroy()
     if (!device())
         return;
     auto& dv = dev(*this);
-    if (d->srb)
-        dv.removeDependency(d->srb, this);
-    if (d->rp)
-        dv.removeDependency(d->rp, this);
+
     if (d->pipeline)
         dv.retire([dvp = &dv, p = d->pipeline] { vkDestroyPipeline(dvp->device, p, nullptr); });
     *d = {};
@@ -924,15 +968,23 @@ bool GraphicsPipeline::create()
     cleanup();
     d->layout = pi.layout;
     d->srb = m_srb;
-    dv.addDependency(m_srb, this);
-    d->rp = m_rp;
-    dv.addDependency(m_rp, this);
+
     return r == VK_SUCCESS;
 }
 
 ComputePipeline::ComputePipeline(Device* dev) : Resource(dev), d(std::make_unique<Impl>()) {}
 
-ComputePipeline::~ComputePipeline() { destroy(); }
+ComputePipeline::~ComputePipeline()
+{
+    destroy();
+    unlink(this, m_srb);
+}
+
+void ComputePipeline::setShaderResourceBindings(ShaderResourceBindings* srb)
+{
+    relink(this, m_srb, srb);
+    m_srb = srb;
+}
 
 void ComputePipeline::dependencyReleased(const Resource* key, bool deleted)
 {
@@ -950,8 +1002,7 @@ void ComputePipeline::destroy()
     if (!device())
         return;
     auto& dv = dev(*this);
-    if (d->srb)
-        dv.removeDependency(d->srb, this);
+
     if (d->pipeline)
         dv.retire([dvp = &dv, p = d->pipeline] { vkDestroyPipeline(dvp->device, p, nullptr); });
     *d = {};
@@ -976,7 +1027,6 @@ bool ComputePipeline::create()
     vkDestroyShaderModule(dv.device, m, nullptr);
     d->layout = ci.layout;
     d->srb = m_srb;
-    dv.addDependency(m_srb, this);
     return r == VK_SUCCESS;
 }
 

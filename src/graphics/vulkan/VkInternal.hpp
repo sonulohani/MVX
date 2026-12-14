@@ -126,7 +126,6 @@ struct TextureRenderTarget::Impl {
 };
 
 struct GraphicsPipeline::Impl {
-    const Resource* rp = nullptr;           ///< render pass registered as a dependency (pointer is not dereferenced)
     VkPipeline pipeline = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     ShaderResourceBindings* srb = nullptr;

@@ -435,7 +435,7 @@ public:
     /// A render pass descriptor that pipelines can be created against. It is compatible with every
     /// render target that has the same attachment formats and sample count.
     [[nodiscard]] RenderPassDescriptor* newCompatibleRenderPassDescriptor();
-    void setRenderPassDescriptor(RenderPassDescriptor* rp) noexcept { m_rp = rp; }
+    void setRenderPassDescriptor(RenderPassDescriptor* rp);
     [[nodiscard]] RenderPassDescriptor* renderPassDescriptor() const noexcept { return m_rp; }
 
     bool create();
@@ -502,8 +502,9 @@ public:
     void setTargetBlends(std::vector<TargetBlend> b) { m_blends = std::move(b); }
     void setSampleCount(int n) noexcept { m_samples = n; }
     void setLineWidth(float w) noexcept { m_lineWidth = w; }
-    void setShaderResourceBindings(ShaderResourceBindings* srb) noexcept { m_srb = srb; }
-    void setRenderPassDescriptor(RenderPassDescriptor* rp) noexcept { m_rp = rp; }
+    /// The SRB/render pass are tracked from the moment they are set: deleting one clears the pointer.
+    void setShaderResourceBindings(ShaderResourceBindings* srb);
+    void setRenderPassDescriptor(RenderPassDescriptor* rp);
 
     bool create();
     void destroy() override;
@@ -535,7 +536,7 @@ class MVX_GRAPHICS_EXPORT ComputePipeline final : public Resource {
 public:
     ~ComputePipeline() override;
     void setShaderStage(ShaderStage s) { m_stage = std::move(s); }
-    void setShaderResourceBindings(ShaderResourceBindings* srb) noexcept { m_srb = srb; }
+    void setShaderResourceBindings(ShaderResourceBindings* srb);
     bool create();
     void destroy() override;
     void dependencyReleased(const Resource* key, bool deleted) override;
