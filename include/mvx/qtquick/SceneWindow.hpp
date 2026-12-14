@@ -43,6 +43,17 @@ class MVX_QTQUICK_EXPORT SceneWindow : public QQuickRhiItem {
     Q_PROPERTY(qulonglong gpuMeshUploads READ gpuMeshUploads NOTIFY gpuStatsChanged)
     /// Number of MVX views (SceneWindows with an engine) sharing this item's Vulkan device.
     Q_PROPERTY(int gpuDeviceViews READ gpuDeviceViews NOTIFY gpuStatsChanged)
+    /// The mvx::TransparencyMode the last frame used (0 sorted, 1 weighted blended, 2 depth peeling, 3 A-buffer):
+    /// the session's mode, or 0 when the view or the device cannot support it.
+    Q_PROPERTY(int effectiveTransparency READ effectiveTransparency NOTIFY gpuStatsChanged)
+    /// A-buffer statistics (Engine::aBufferStats(), a frame or more late; 0 when the A-buffer is not used): fragments
+    /// appended in a frame, the pool's capacity, fragments that did not fit, pixels with more fragments than the
+    /// resolve sorts, and the GPU memory of the lists.
+    Q_PROPERTY(qulonglong aBufferFragments READ aBufferFragments NOTIFY gpuStatsChanged)
+    Q_PROPERTY(qulonglong aBufferCapacity READ aBufferCapacity NOTIFY gpuStatsChanged)
+    Q_PROPERTY(qulonglong aBufferDroppedFragments READ aBufferDroppedFragments NOTIFY gpuStatsChanged)
+    Q_PROPERTY(qulonglong aBufferTruncatedPixels READ aBufferTruncatedPixels NOTIFY gpuStatsChanged)
+    Q_PROPERTY(qulonglong aBufferBytes READ aBufferBytes NOTIFY gpuStatsChanged)
 public:
     explicit SceneWindow(QQuickItem* parent = nullptr);
     ~SceneWindow() override;
@@ -58,6 +69,12 @@ public:
     [[nodiscard]] qulonglong gpuMeshBytes() const noexcept { return m_gpu.meshBytes; }
     [[nodiscard]] qulonglong gpuMeshUploads() const noexcept { return m_gpu.meshUploads; }
     [[nodiscard]] int gpuDeviceViews() const noexcept { return m_gpu.deviceViews; }
+    [[nodiscard]] int effectiveTransparency() const noexcept { return m_gpu.transparency; }
+    [[nodiscard]] qulonglong aBufferFragments() const noexcept { return m_gpu.aBufferFragments; }
+    [[nodiscard]] qulonglong aBufferCapacity() const noexcept { return m_gpu.aBufferCapacity; }
+    [[nodiscard]] qulonglong aBufferDroppedFragments() const noexcept { return m_gpu.aBufferDropped; }
+    [[nodiscard]] qulonglong aBufferTruncatedPixels() const noexcept { return m_gpu.aBufferTruncated; }
+    [[nodiscard]] qulonglong aBufferBytes() const noexcept { return m_gpu.aBufferBytes; }
 
     /// GPU pick at item coordinates (top-left origin). Returns a request id; the answer arrives
     /// asynchronously, on a later frame, as `picked` with the same id. Nothing is ray cast on the CPU:
@@ -94,6 +111,8 @@ private:
     struct GpuStats {
         qulonglong memoryBytes = 0, meshBytes = 0, meshUploads = 0;
         int deviceViews = 0;
+        int transparency = 0;
+        qulonglong aBufferFragments = 0, aBufferCapacity = 0, aBufferDropped = 0, aBufferTruncated = 0, aBufferBytes = 0;
         friend bool operator==(const GpuStats&, const GpuStats&) = default;
     };
     void reportRenderState(const QString& error, const QString& sceneError, int frames, const GpuStats& gpu); // GUI thread (queued from the renderer)

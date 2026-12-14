@@ -194,6 +194,56 @@ private slots:
             10000);
     }
 
+    // The A-buffer statistics come back through a GPU readback that a hosted frame completes only when a later
+    // frame reuses its slot: the view must ask for those frames, publish the numbers, and then stop rendering.
+    void sceneWindowReportsABufferStatsAndSettles()
+    {
+        if (!m_vulkanOk)
+            QSKIP("no Vulkan instance");
+        g_validationMessages = 0;
+        QQuickWindow window;
+        window.setVulkanInstance(&m_instance);
+        window.setColor(Qt::black);
+        window.resize(256, 256);
+
+        Session session;
+        EngineConfig config = session.engineConfig();
+        config.rendering.transparency = TransparencyMode::ABuffer;
+        config.rendering.aBufferNodesPerPixel = 4;
+        session.setEngineConfig(config);
+        session.orbit()->frame({0, 0, 0}, 40);
+        std::vector<std::unique_ptr<MeshView>> shells;
+        for (int i = 0; i < 3; ++i) {
+            auto m = std::make_unique<MeshView>();
+            m->setSession(&session);
+            m->setShape(MeshView::Shape::Sphere);
+            m->setSize({20.0f + 10.0f * float(i), 0, 0});
+            m->setColor(QColor(255, 80 * i, 0));
+            m->setOpacity(0.4);
+            shells.push_back(std::move(m));
+        }
+
+        auto* view = new SceneWindow(window.contentItem());
+        view->setSize({256, 256});
+        view->setSession(&session);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        if (window.rendererInterface()->graphicsApi() != QSGRendererInterface::Vulkan)
+            QSKIP("Qt Quick did not select the Vulkan backend");
+        QVERIFY2(waitForFrames(view, 1), qPrintable(view->error()));
+        QCOMPARE(view->effectiveTransparency(), int(TransparencyMode::ABuffer));
+        QTRY_VERIFY_WITH_TIMEOUT(view->aBufferFragments() > 0, 10000);
+        QVERIFY(view->aBufferCapacity() >= quint64(4) * 256 * 256 / 4);   // at least the logical pixels
+        QCOMPARE(view->aBufferDroppedFragments(), quint64(0));
+
+        // nothing changes now: the frames requested for the readback stop
+        QTest::qWait(500);
+        const int settled = view->framesRendered();
+        QTest::qWait(1000);
+        QVERIFY2(view->framesRendered() - settled <= 1, "a still A-buffer scene keeps rendering");
+        QCOMPARE(g_validationMessages.load(), 0);
+    }
+
     void twoViewsShareOneSession()
     {
         if (!m_vulkanOk)

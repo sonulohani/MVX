@@ -51,7 +51,7 @@ public:
 
     /// Configuration applied to every engine built for this session. Set both
     /// before the first view is shown; later changes apply to new engines only, except
-    /// `rendering.transparency` and `rendering.depthPeelLayers`, which running views pick up
+    /// `rendering.transparency`, `rendering.depthPeelLayers` and `rendering.aBufferNodesPerPixel`, which running views pick up
     /// at their next frame (see Engine::setTransparency).
     void setEngineConfig(EngineConfig config);
     [[nodiscard]] EngineConfig engineConfig() const;

@@ -66,7 +66,7 @@ protected:
         if (m_engine) {
             // The session's translucency settings can change while the view lives (Engine::setTransparency).
             const RenderConfig& wanted = m_session->engineConfig().rendering;
-            m_engine->setTransparency(wanted.transparency, wanted.depthPeelLayers);
+            m_engine->setTransparency(wanted.transparency, wanted.depthPeelLayers, wanted.aBufferNodesPerPixel);
             m_snapshot = m_engine->extract(m_session->scene()); // GUI thread is blocked here
         }
         QString sceneError;
@@ -287,6 +287,13 @@ private:
             gpu.meshBytes = m_engine->gpuMeshes().residentBytes();
             gpu.meshUploads = m_engine->gpuMeshes().uploadCount();
             gpu.deviceViews = m_engine->graphics().sharedResources()->viewCount();
+            gpu.transparency = static_cast<int>(m_engine->effectiveTransparency());
+            const ABufferStats ab = m_engine->aBufferStats();
+            gpu.aBufferFragments = ab.fragments;
+            gpu.aBufferCapacity = ab.capacity;
+            gpu.aBufferDropped = ab.droppedFragments;
+            gpu.aBufferTruncated = ab.truncatedPixels;
+            gpu.aBufferBytes = ab.bytes;
         }
         QMetaObject::invokeMethod(
             m_owner.data(), [owner = m_owner, error = m_error, sceneError = m_sceneError, frames = m_frames, gpu] {
