@@ -701,6 +701,67 @@ private slots:
         MVX_VERIFY_NO_VALIDATION_MESSAGES(ctx);
     }
 
+    void bindingsInvalidateWhenAReferencedResourceIsDeleted()
+    {
+        MVX_CONTEXT_OR_SKIP(ctx);
+        const Size size(32, 32);
+        auto target = OffscreenTarget::create(*ctx, size);
+        QVERIFY(target.ok());
+        TriRig tri;
+        QVERIFY(tri.init(*ctx, target.value()->renderPassDescriptor()));
+        QVERIFY(tri.srb->isValid());
+
+        // Deleting the uniform buffer the SRB references invalidates the SRB instead of leaving a dangling pointer.
+        tri.ubuf.reset();
+        QVERIFY(!tri.srb->isValid());
+        QVERIFY(!tri.srb->bindings().front().data.buffer);
+        QVERIFY(!tri.srb->create());   // cannot be rebuilt around a deleted buffer, and fails cleanly
+
+        // Binding it inside a frame is skipped, not undefined behaviour.
+        auto cb = ctx->beginOffscreenFrame();
+        QVERIFY(cb.ok());
+        cb.value()->beginPass(target.value()->clearTarget(), kBlue, {1.0f, 0});
+        cb.value()->setGraphicsPipeline(tri.pipeline.get());
+        cb.value()->setShaderResources();
+        cb.value()->setShaderResources(tri.srb.get());
+        cb.value()->endPass();
+        QVERIFY(ctx->endOffscreenFrame().ok());
+
+        // Deleting the SRB a pipeline was built from clears the pipeline's pointer to it.
+        tri.srb.reset();
+        auto cb2 = ctx->beginOffscreenFrame();
+        QVERIFY(cb2.ok());
+        cb2.value()->beginPass(target.value()->clearTarget(), kBlue, {1.0f, 0});
+        cb2.value()->setGraphicsPipeline(tri.pipeline.get());
+        cb2.value()->setShaderResources();
+        tri.pipeline.reset();   // deleted while still the pipeline being recorded
+        cb2.value()->setShaderResources();
+        cb2.value()->endPass();
+        QVERIFY(ctx->endOffscreenFrame().ok());
+        MVX_VERIFY_NO_VALIDATION_MESSAGES(ctx);
+    }
+
+    void bindingsInvalidateWhenAReferencedResourceIsRecreated()
+    {
+        MVX_CONTEXT_OR_SKIP(ctx);
+        rhi::Device* dev = ctx->rhi();
+        auto ubuf = adopt(dev->newBuffer(rhi::Buffer::Dynamic, rhi::Buffer::UniformBuffer, 64));
+        QVERIFY(ubuf->create());
+        auto srb = adopt(dev->newShaderResourceBindings());
+        srb->setBindings({rhi::ShaderResourceBinding::uniformBuffer(0, rhi::ShaderResourceBinding::VertexStage, ubuf.get())});
+        QVERIFY(srb->create());
+        QVERIFY(srb->isValid());
+        QVERIFY(ubuf->create());   // recreate: the old VkBuffer is retired, the descriptor set is stale
+        QVERIFY(!srb->isValid());
+        QVERIFY(srb->create());    // rebuilding picks up the new buffer
+        QVERIFY(srb->isValid());
+        srb.reset();
+        ubuf.reset();
+        dev->finish();
+        QCOMPARE(dev->resourceStats().liveResources, std::size_t(0));
+        MVX_VERIFY_NO_VALIDATION_MESSAGES(ctx);
+    }
+
     void hostedFramesInAnExternallyBeganCommandBuffer()
     {
         MVX_CONTEXT_OR_SKIP(owner);

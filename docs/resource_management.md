@@ -64,6 +64,14 @@ stateDiagram-v2
   frames and pending readbacks. A device destroyed while resources are still alive releases them (they become
   harmless orphans) and reports the count and first names through the message callback (severity 3).
   Name resources with `setName()` to make that report useful.
+* Dependent objects never dangle: the device tracks which objects hold raw pointers to which (a
+  `ShaderResourceBindings` to its buffers/textures/samplers, a pipeline to its SRB). Deleting or recreating a
+  referenced buffer/texture/sampler *invalidates* the SRB (`isValid()` is false, its descriptor set is dropped, binding
+  it is skipped with a warning, `create()` rebuilds it); deleting an SRB clears the pointer in the pipelines built on it;
+  deleting the pipeline/SRB being recorded makes the command buffer forget it. A failed `create()` leaves no
+  half-written descriptor set. Not tracked: render targets' attachment textures (a texture used as an attachment must
+  outlive the target), and the SRB/render pass set on a pipeline *before* its `create()`. Deleting resources that
+  are referenced this way must be serialised with recording on the same device.
 * Budget: `ResourceConfig::gpuMemoryBudget` is tracked as a *soft estimate*
   (sum of buffer/texture byte sizes created by MVX) and reported through
   diagnostics; hard eviction is Phase 8.
