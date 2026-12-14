@@ -69,9 +69,11 @@ stateDiagram-v2
   referenced buffer/texture/sampler *invalidates* the SRB (`isValid()` is false, its descriptor set is dropped, binding
   it is skipped with a warning, `create()` rebuilds it); deleting an SRB clears the pointer in the pipelines built on it;
   deleting the pipeline/SRB being recorded makes the command buffer forget it. A failed `create()` leaves no
-  half-written descriptor set. Not tracked: render targets' attachment textures (a texture used as an attachment must
-  outlive the target), and the SRB/render pass set on a pipeline *before* its `create()`. Deleting resources that
-  are referenced this way must be serialised with recording on the same device.
+  half-written descriptor set. A `TextureRenderTarget` tracks its attachment textures and render pass the same way:
+  deleting or recreating one releases the framebuffer (passes against the target are skipped until `create()`
+  succeeds again) and a deletion also clears the target's own pointers; a pipeline clears its render pass pointer.
+  Not tracked: the SRB/render pass set on a pipeline *before* its `create()`. Deleting resources that are
+  referenced this way must be serialised with recording on the same device.
 * Budget: `ResourceConfig::gpuMemoryBudget` is tracked as a *soft estimate*
   (sum of buffer/texture byte sizes created by MVX) and reported through
   diagnostics; hard eviction is Phase 8.

@@ -762,6 +762,53 @@ private slots:
         MVX_VERIFY_NO_VALIDATION_MESSAGES(ctx);
     }
 
+    void renderTargetsReleaseWhenAnAttachmentIsDeleted()
+    {
+        MVX_CONTEXT_OR_SKIP(ctx);
+        rhi::Device* dev = ctx->rhi();
+        auto color = adopt(dev->newTexture(rhi::Texture::RGBA8, Size(16, 16), 1, rhi::Texture::RenderTarget));
+        QVERIFY(color->create());
+        rhi::TextureRenderTargetDescription desc(color.get());
+        auto rt = adopt(dev->newTextureRenderTarget(desc));
+        auto rp = adopt(rt->newCompatibleRenderPassDescriptor());
+        rt->setRenderPassDescriptor(rp.get());
+        QVERIFY(rt->create());
+
+        // Passes against a target whose attachment is gone are skipped; nothing touches the freed texture.
+        color.reset();
+        QVERIFY(!rt->description().colorAttachments().front().texture);
+        QVERIFY(!rt->create());
+        auto cb = ctx->beginOffscreenFrame();
+        QVERIFY(cb.ok());
+        cb.value()->beginPass(rt.get(), kBlue, {1.0f, 0});
+        cb.value()->endPass();
+        QVERIFY(ctx->endOffscreenFrame().ok());
+
+        // Deleting the render pass releases the framebuffer too, and the target forgets it.
+        auto color2 = adopt(dev->newTexture(rhi::Texture::RGBA8, Size(16, 16), 1, rhi::Texture::RenderTarget));
+        QVERIFY(color2->create());
+        auto rt2 = adopt(dev->newTextureRenderTarget(rhi::TextureRenderTargetDescription(color2.get())));
+        auto rp2 = adopt(rt2->newCompatibleRenderPassDescriptor());
+        rt2->setRenderPassDescriptor(rp2.get());
+        QVERIFY(rt2->create());
+        rp2.reset();
+        QVERIFY(!rt2->renderPassDescriptor());
+
+        // Recreating an attachment invalidates the framebuffer; create() rebuilds it.
+        auto rp3 = adopt(rt2->newCompatibleRenderPassDescriptor());
+        rt2->setRenderPassDescriptor(rp3.get());
+        QVERIFY(rt2->create());
+        QVERIFY(color2->create());
+        auto cb2 = ctx->beginOffscreenFrame();
+        QVERIFY(cb2.ok());
+        cb2.value()->beginPass(rt2.get(), kBlue, {1.0f, 0});   // framebuffer is stale: skipped
+        cb2.value()->endPass();
+        QVERIFY(ctx->endOffscreenFrame().ok());
+        QVERIFY(rt2->create());
+        dev->finish();
+        MVX_VERIFY_NO_VALIDATION_MESSAGES(ctx);
+    }
+
     void hostedFramesInAnExternallyBeganCommandBuffer()
     {
         MVX_CONTEXT_OR_SKIP(owner);
