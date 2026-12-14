@@ -56,6 +56,7 @@ struct DrawSlot {
 
 struct PipelineKey {
     bool oit;
+    bool abuffer;
     int samples;
     rhi::RenderPassDescriptor* rp;
     friend bool operator==(const PipelineKey&, const PipelineKey&) = default;
@@ -63,7 +64,7 @@ struct PipelineKey {
 struct PipelineKeyHash {
     std::size_t operator()(const PipelineKey& k) const noexcept
     {
-        return std::hash<const void*>{}(k.rp) * 31 + static_cast<std::size_t>(k.samples) * 7 + (k.oit ? 1 : 0);
+        return std::hash<const void*>{}(k.rp) * 31 + static_cast<std::size_t>(k.samples) * 7 + (k.oit ? 1 : 0) + (k.abuffer ? 2 : 0);
     }
 };
 
@@ -83,7 +84,7 @@ void copy(float* dst, const Mat4& m)
 
 struct VolumeRenderer::Impl {
     std::shared_ptr<IVolumeProvider> provider;
-    rhi::Shader vs, fs, fsOit;
+    rhi::Shader vs, fs, fsOit, fsABuffer;
     RhiPtr<rhi::Buffer> ubo;
     SlabFlags flags;
     RhiPtr<rhi::Sampler> sampler, depthSampler;
@@ -166,14 +167,16 @@ struct VolumeRenderer::Impl {
         const auto vert = rhi::ShaderResourceBinding::VertexStage;
         const auto frag = rhi::ShaderResourceBinding::FragmentStage;
         auto srb = adopt(rhi->newShaderResourceBindings());
-        srb->setBindings(
-            {rhi::ShaderResourceBinding::uniformBufferWithDynamicOffset(0, vert | frag, ubo.get(), sizeof(VolumeUbo)),
-             rhi::ShaderResourceBinding::sampledTexture(1, frag, const_cast<rhi::Texture*>(s.boundVolume), sampler.get()),
-             rhi::ShaderResourceBinding::sampledTexture(2, frag, const_cast<rhi::Texture*>(s.boundLut), sampler.get()),
-             rhi::ShaderResourceBinding::sampledTexture(8, frag, const_cast<rhi::Texture*>(key.opaque), depthSampler.get()),
-             rhi::ShaderResourceBinding::sampledTexture(9, frag, const_cast<rhi::Texture*>(key.nearDepth), depthSampler.get()),
-             rhi::ShaderResourceBinding::sampledTexture(10, frag, const_cast<rhi::Texture*>(key.farDepth), depthSampler.get()),
-             rhi::ShaderResourceBinding::uniformBuffer(11, frag, const_cast<rhi::Buffer*>(key.flags))});
+        std::vector<rhi::ShaderResourceBinding> bindings{
+            rhi::ShaderResourceBinding::uniformBufferWithDynamicOffset(0, vert | frag, ubo.get(), sizeof(VolumeUbo)),
+            rhi::ShaderResourceBinding::sampledTexture(1, frag, const_cast<rhi::Texture*>(s.boundVolume), sampler.get()),
+            rhi::ShaderResourceBinding::sampledTexture(2, frag, const_cast<rhi::Texture*>(s.boundLut), sampler.get()),
+            rhi::ShaderResourceBinding::sampledTexture(8, frag, const_cast<rhi::Texture*>(key.opaque), depthSampler.get()),
+            rhi::ShaderResourceBinding::sampledTexture(9, frag, const_cast<rhi::Texture*>(key.nearDepth), depthSampler.get()),
+            rhi::ShaderResourceBinding::sampledTexture(10, frag, const_cast<rhi::Texture*>(key.farDepth), depthSampler.get()),
+            rhi::ShaderResourceBinding::uniformBuffer(11, frag, const_cast<rhi::Buffer*>(key.flags))};
+        appendABufferBindings(bindings, key);   // A-buffer lists (TransparencyMode::ABuffer)
+        srb->setBindings(std::move(bindings));
         if (!srb->create())
             return nullptr;
         if (s.srbs.size() > 64)
@@ -186,14 +189,19 @@ struct VolumeRenderer::Impl {
         if (auto it = pipelines.find(key); it != pipelines.end())
             return it->second.get();
         auto p = adopt(gfx.rhi()->newGraphicsPipeline());
-        p->setShaderStages({{rhi::ShaderStage::Vertex, vs}, {rhi::ShaderStage::Fragment, key.oit ? fsOit : fs}});
+        p->setShaderStages({{rhi::ShaderStage::Vertex, vs}, {rhi::ShaderStage::Fragment, key.abuffer ? fsABuffer : key.oit ? fsOit : fs}});
         p->setVertexInputLayout({});
         p->setSampleCount(key.samples);
         p->setTopology(rhi::GraphicsPipeline::Triangles);
         p->setCullMode(rhi::GraphicsPipeline::None); // the shader keeps only the fragment of the exit face
         p->setDepthTest(false);                       // occlusion is done in the shader (opaque depth copy)
         p->setDepthWrite(false);
-        if (key.oit) {
+        if (key.abuffer) {
+            // the shader appends to the A-buffer; nothing reaches the colour attachment
+            rhi::GraphicsPipeline::TargetBlend noColor;
+            noColor.colorWrite = rhi::GraphicsPipeline::ColorMask(0);
+            p->setTargetBlends({noColor});
+        } else if (key.oit) {
             // weighted blended OIT: accumulation is additive; coverage: c' = a + c * (1 - a)
             rhi::GraphicsPipeline::TargetBlend accum, coverage;
             accum.enable = true;
@@ -244,13 +252,15 @@ void VolumeRenderer::initialize(GraphicsContext& gfx)
     auto vs = loadShader("volume.vert");
     auto fs = loadShader("volume.frag");
     auto fsOit = loadShader("volume_oit.frag");
-    if (!vs || !fs || !fsOit) {
+    auto fsABuffer = loadShader("volume_abuffer.frag");
+    if (!vs || !fs || !fsOit || !fsABuffer) {
         gfx.log().error("VolumeRenderer: built-in shaders are missing from the build");
         return;
     }
     d->vs = vs.value();
     d->fs = fs.value();
     d->fsOit = fsOit.value();
+    d->fsABuffer = fsABuffer.value();
     rhi::Device* rhi = gfx.rhi();
     const int align = rhi->ubufAlignment();
     d->stride = static_cast<std::uint32_t>((sizeof(VolumeUbo) + align - 1) / align * align);
@@ -316,6 +326,7 @@ void VolumeRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
     rhi::Texture* opaqueDepth = ctx.opaqueDepthTexture();
     TranslucentRange baseRange;
     baseRange.opaqueDepth = opaqueDepth;
+    baseRange.aBuffer = ctx.aBuffer();
     for (const VolumeItem* item : eligible) {
         const auto vol = d->provider->volume(item->volume);
         if (!vol)
@@ -407,7 +418,8 @@ void VolumeRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
         up->updateDynamicBuffer(d->ubo.get(), offset, sizeof(VolumeUbo), &u);
 
         const bool oit = ctx.transparencyMode() == TransparencyMode::WeightedBlended;
-        const PipelineKey key{oit, oit ? 1 : ctx.sampleCount(), ctx.translucentRenderPassDescriptor()};
+        const bool abuffer = ctx.transparencyMode() == TransparencyMode::ABuffer;
+        const PipelineKey key{oit, abuffer, oit ? 1 : ctx.sampleCount(), ctx.translucentRenderPassDescriptor()};
         rhi::ShaderResourceBindings* layoutSrb = d->srbFor(gfx.rhi(), slot, baseRange);
         rhi::GraphicsPipeline* pipeline = layoutSrb ? d->pipelineFor(gfx, key, layoutSrb) : nullptr;
         if (!pipeline)

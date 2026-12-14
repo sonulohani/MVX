@@ -30,6 +30,12 @@ struct RenderConfig {
     TransparencyMode transparency = TransparencyMode::Sorted;
     /// Layers per pixel for TransparencyMode::DepthPeeling (1..8); deeper surfaces are not drawn.
     int depthPeelLayers = 4;
+    /// TransparencyMode::ABuffer: size of the fragment pool as the average number of translucent fragments per
+    /// pixel it holds (1..64). Fragments beyond it are dropped and counted (Engine::aBufferStats()). The pool
+    /// costs 16 bytes per node (8 per pixel: 128 bytes per pixel, about 265 MB at 1920x1080) and is capped at
+    /// 512 MiB. The A-buffer works with MSAA up to 8 samples and needs fragment shader stores and atomics;
+    /// otherwise the engine logs a warning and draws sorted.
+    int aBufferNodesPerPixel = 8;
     Vec4f clearColor{0.08f, 0.09f, 0.11f, 1.0f};
 };
 

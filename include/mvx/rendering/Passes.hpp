@@ -95,8 +95,45 @@ private:
     ResourceId m_color, m_depth;
 };
 
+/// A-buffer, step 1: appends the translucent fragments to the per-pixel lists: categories::ABufferSurface (meshes)
+/// in one render pass over the view (colour writes off, depth tested against the opaque depth), then
+/// categories::ABufferRanged (volumes, CSG results) in a second one, so contributors see every surface.
+/// Records the opaque depth copy first. Does nothing when the A-buffer is not active.
+class MVX_RENDERING_EXPORT ABufferCollectPass final : public IRenderPass {
+public:
+    ABufferCollectPass(ResourceId color, ResourceId depth) : m_color(color), m_depth(depth) {}
+    [[nodiscard]] std::string_view name() const override { return "ABufferCollectPass"; }
+    void setup(RenderGraphBuilder& b) override
+    {
+        b.read(m_depth);
+        b.readWrite(m_color);   // drawn into the view's pass (colour writes off): keeps it ordered with the others
+    }
+    void execute(RenderPassContext& ctx) override;
+
+private:
+    ResourceId m_color, m_depth;
+};
+
+/// Step 2: sorts every pixel's fragments, composites them over the view colour and empties the lists, then draws
+/// categories::Annotation.
+class MVX_RENDERING_EXPORT ABufferResolvePass final : public IRenderPass {
+public:
+    ABufferResolvePass(ResourceId color, ResourceId depth) : m_color(color), m_depth(depth) {}
+    [[nodiscard]] std::string_view name() const override { return "ABufferResolvePass"; }
+    void setup(RenderGraphBuilder& b) override
+    {
+        b.readWrite(m_color);
+        b.read(m_depth);
+    }
+    void execute(RenderPassContext& ctx) override;
+
+private:
+    ResourceId m_color, m_depth;
+};
+
 /// Appends the translucent stage of `mode` (Sorted: TransparentPass; WeightedBlended: TransparentPass, OIT accumulate
-/// and composite; DepthPeeling: TransparentPass, DepthPeelPass) to a graph that already has its opaque passes.
+/// and composite; DepthPeeling: TransparentPass, DepthPeelPass; ABuffer: TransparentPass, A-buffer collect and
+/// resolve) to a graph that already has its opaque passes.
 MVX_RENDERING_EXPORT void addTranslucentPasses(RenderGraph& graph, TransparencyMode mode);
 /// Appends the translucent passes of every mode; each is a no-op unless the engine's effective mode (see
 /// FramePrepareContext::transparencyMode()) is its own. For graphs built before the mode is known (makeCsgRenderGraph).
@@ -107,5 +144,7 @@ MVX_RENDERING_EXPORT void addTranslucentPassesForAllModes(RenderGraph& graph);
 [[nodiscard]] MVX_RENDERING_EXPORT RenderGraph makeDepthPeelingRenderGraph();
 /// Opaque, sorted transparent, then weighted blended OIT accumulate + composite.
 [[nodiscard]] MVX_RENDERING_EXPORT RenderGraph makeWeightedBlendedRenderGraph();
+/// Opaque, sorted transparent, then the A-buffer collect + resolve.
+[[nodiscard]] MVX_RENDERING_EXPORT RenderGraph makeABufferRenderGraph();
 
 } // namespace mvx

@@ -14,8 +14,11 @@
 #include <cstdint>
 #include <tuple>
 
+#include <vector>
+
 #include <mvx/graphics/GpuResources.hpp>
 #include <mvx/graphics/GraphicsContext.hpp>
+#include <mvx/rendering/ABufferTargets.hpp>
 #include <mvx/rendering/Renderer.hpp>
 
 namespace mvx {
@@ -64,10 +67,12 @@ struct SlabBindingKey {
     const rhi::Texture* farDepth;
     const rhi::Buffer* flags;
     std::uint64_t serials[3];     ///< what identifies it: pointers alone can repeat after a recreate
+    const ABufferTargets* aBuffer = nullptr;   ///< TransparencyMode::ABuffer: its lists are bound too
+    std::uint64_t aBufferGeneration = 0;
     friend bool operator<(const SlabBindingKey& a, const SlabBindingKey& b)
     {
-        return std::tie(a.serials[0], a.serials[1], a.serials[2], a.flags) <
-               std::tie(b.serials[0], b.serials[1], b.serials[2], b.flags);
+        return std::tie(a.serials[0], a.serials[1], a.serials[2], a.flags, a.aBufferGeneration) <
+               std::tie(b.serials[0], b.serials[1], b.serials[2], b.flags, b.aBufferGeneration);
     }
 };
 
@@ -77,8 +82,21 @@ inline SlabBindingKey slabKey(const TranslucentRange& range, const SlabFlags& fl
     const rhi::Texture* opaque = range.opaqueDepth;
     const rhi::Texture* nearD = range.nearDepth ? range.nearDepth : opaque;
     const rhi::Texture* farD = range.farDepth ? range.farDepth : opaque;
-    return {opaque, nearD, farD, flags.buffer(range.nearDepth != nullptr, range.farDepth != nullptr),
-            {serial(opaque), serial(nearD), serial(farD)}};
+    return {opaque,
+            nearD,
+            farD,
+            flags.buffer(range.nearDepth != nullptr, range.farDepth != nullptr),
+            {serial(opaque), serial(nearD), serial(farD)},
+            range.aBuffer,
+            range.aBuffer ? range.aBuffer->generation() : 0u};
+}
+
+/// Adds the A-buffer's storage buffers (bindings 12 and 13) to a slab draw's bindings when the key has one. The
+/// pipelines of the MVX_ABUFFER shader variant must be created against bindings that include them.
+inline void appendABufferBindings(std::vector<rhi::ShaderResourceBinding>& bindings, const SlabBindingKey& key)
+{
+    if (key.aBuffer)
+        key.aBuffer->appendBindings(bindings);
 }
 
 } // namespace mvx

@@ -126,6 +126,8 @@ Result<std::unique_ptr<Engine>> EngineBuilder::build()
                                                         ? makeWeightedBlendedRenderGraph()
                                                     : engine->m_config.rendering.transparency == TransparencyMode::DepthPeeling
                                                         ? makeDepthPeelingRenderGraph()
+                                                    : engine->m_config.rendering.transparency == TransparencyMode::ABuffer
+                                                        ? makeABufferRenderGraph()
                                                         : makeDefaultRenderGraph()); !r)
         return r.error();
     return engine;

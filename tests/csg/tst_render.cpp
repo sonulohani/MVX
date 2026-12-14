@@ -847,6 +847,7 @@ private slots:
         QTest::newRow("sorted") << static_cast<int>(TransparencyMode::Sorted);
         QTest::newRow("weighted blended") << static_cast<int>(TransparencyMode::WeightedBlended);
         QTest::newRow("depth peeling") << static_cast<int>(TransparencyMode::DepthPeeling);
+        QTest::newRow("a-buffer") << static_cast<int>(TransparencyMode::ABuffer);
     }
     void translucentCsgInterleavesWithTranslucentMeshes()
     {
@@ -900,10 +901,10 @@ private slots:
         const std::vector<Case> cases = {
             {"plate in front of the CSG base", 60.0, CsgSurfaceMode::Front, {over({plate, csg})}},
             {"plate behind the CSG base", -60.0, CsgSurfaceMode::Front, {over({csg, plate})}},
-            // the plate lies between the front and the back surface of the base: exact in depth peeling; whole-object
-            // sorting (Sorted) draws the CSG result entirely over or entirely under it
+            // the plate lies between the front and the back surface of the base: exact in depth peeling and the
+            // A-buffer; whole-object sorting (Sorted) draws the CSG result entirely over or entirely under it
             {"plate between the two CSG surfaces", 0.0, CsgSurfaceMode::FrontAndBack,
-             transparency == TransparencyMode::DepthPeeling
+             transparency == TransparencyMode::DepthPeeling || transparency == TransparencyMode::ABuffer
                  ? std::vector<std::array<double, 3>>{over({csg, plate, csg})}
                  : std::vector<std::array<double, 3>>{over({csg, csg, plate}), over({plate, csg, csg})}},
         };
@@ -941,6 +942,7 @@ private slots:
         QTest::newRow("sorted") << static_cast<int>(TransparencyMode::Sorted);
         QTest::newRow("weighted blended") << static_cast<int>(TransparencyMode::WeightedBlended);
         QTest::newRow("depth peeling") << static_cast<int>(TransparencyMode::DepthPeeling);
+        QTest::newRow("a-buffer") << static_cast<int>(TransparencyMode::ABuffer);
     }
     void opaqueMeshesStillOccludeTranslucentCsgInEveryMode()
     {

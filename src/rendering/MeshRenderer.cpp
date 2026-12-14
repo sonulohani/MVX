@@ -15,6 +15,7 @@
 
 #include <mvx/graphics/ShaderLoader.hpp>
 #include "ShaderRegistration.hpp"
+#include <mvx/rendering/ABufferTargets.hpp>
 #include <mvx/rendering/PeelTargets.hpp>
 
 namespace mvx {
@@ -42,6 +43,7 @@ struct PipelineKey {
     bool wireframe, doubleSided, depthTest, depthWrite, blend;
     bool oit;
     bool peel;
+    bool abuffer;
     int samples;
     rhi::RenderPassDescriptor* rp;
     friend bool operator==(const PipelineKey&, const PipelineKey&) = default;
@@ -58,6 +60,7 @@ struct PipelineKeyHash {
         h = h * 31 + static_cast<std::size_t>(k.samples);
         h = h * 31 + (k.oit ? 1 : 0);
         h = h * 31 + (k.peel ? 1 : 0);
+        h = h * 31 + (k.abuffer ? 1 : 0);
         return h;
     }
 };
@@ -75,12 +78,13 @@ struct Draw {
     const GpuMesh* mesh = nullptr;
     rhi::GraphicsPipeline* pipeline = nullptr;
     std::uint32_t dynamicOffset = 0;
+    bool aBuffer = false;   ///< appends to the A-buffer (its bindings)
 };
 
 } // namespace
 
 struct MeshRenderer::Impl {
-    rhi::Shader vs, fs, fsOit, fsPeel;
+    rhi::Shader vs, fs, fsOit, fsPeel, fsABuffer;
     RhiPtr<rhi::Buffer> viewUbo;
     RhiPtr<rhi::Buffer> objectUbo;
     RhiPtr<rhi::ShaderResourceBindings> srb;
@@ -94,6 +98,9 @@ struct MeshRenderer::Impl {
     RhiPtr<rhi::Buffer> peelFlagFirst, peelFlagNext;
     std::map<std::tuple<const void*, const void*, const void*>, RhiPtr<rhi::ShaderResourceBindings>> peelSrbs;
     const PeelTargets* peelOwner = nullptr;
+    // A-buffer: the shared uniforms plus the lists, rebuilt when the A-buffer or the object buffer changes
+    RhiPtr<rhi::ShaderResourceBindings> abSrb;
+    std::uint64_t abGeneration = 0;
     bool wireframeWarned = false;
     bool ready = false;
 
@@ -112,6 +119,8 @@ struct MeshRenderer::Impl {
                  1, rhi::ShaderResourceBinding::VertexStage | rhi::ShaderResourceBinding::FragmentStage,
                  objectUbo.get(), sizeof(ObjectUbo))});
         peelSrbs.clear(); // they reference the old object buffer
+        abSrb.reset();
+        abGeneration = 0;
         return srb->create(); // re-create in place: existing pipelines stay layout-compatible
     }
 
@@ -152,13 +161,33 @@ struct MeshRenderer::Impl {
         return peelSrbs.emplace(key, std::move(s)).first->second.get();
     }
 
+    /// Bindings of the A-buffer draws: the shared uniforms and the lists of `ab`.
+    rhi::ShaderResourceBindings* aBufferSrb(GraphicsContext& gfx, const ABufferTargets* ab)
+    {
+        if (abSrb && abGeneration == ab->generation())
+            return abSrb.get();
+        auto s = adopt(gfx.rhi()->newShaderResourceBindings());
+        const auto vf = rhi::ShaderResourceBinding::VertexStage | rhi::ShaderResourceBinding::FragmentStage;
+        std::vector<rhi::ShaderResourceBinding> b{
+            rhi::ShaderResourceBinding::uniformBuffer(0, vf, viewUbo.get()),
+            rhi::ShaderResourceBinding::uniformBufferWithDynamicOffset(1, vf, objectUbo.get(), sizeof(ObjectUbo))};
+        ab->appendBindings(b);
+        s->setBindings(std::move(b));
+        if (!s->create())
+            return nullptr;
+        abSrb = std::move(s);
+        abGeneration = ab->generation();
+        return abSrb.get();
+    }
+
     rhi::GraphicsPipeline* pipelineFor(GraphicsContext& gfx, const PipelineKey& key, rhi::ShaderResourceBindings* layoutSrb)
     {
         if (auto it = pipelines.find(key); it != pipelines.end())
             return it->second.get();
         rhi::Device* rhi = gfx.rhi();
         auto p = adopt(rhi->newGraphicsPipeline());
-        p->setShaderStages({{rhi::ShaderStage::Vertex, vs}, {rhi::ShaderStage::Fragment, key.peel ? fsPeel : key.oit ? fsOit : fs}});
+        p->setShaderStages({{rhi::ShaderStage::Vertex, vs},
+                            {rhi::ShaderStage::Fragment, key.abuffer ? fsABuffer : key.peel ? fsPeel : key.oit ? fsOit : fs}});
         rhi::VertexInputLayout layout;
         layout.setBindings({{6 * sizeof(float)}});
         layout.setAttributes({{0, 0, rhi::VertexInputAttribute::Float3, 0},
@@ -179,7 +208,12 @@ struct MeshRenderer::Impl {
         p->setDepthTest(key.depthTest);
         p->setDepthWrite(key.depthWrite);
         p->setDepthOp(rhi::GraphicsPipeline::Less);
-        if (key.peel) {
+        if (key.abuffer) {
+            // the shader appends to the lists; nothing reaches the colour attachment
+            rhi::GraphicsPipeline::TargetBlend noColor;
+            noColor.colorWrite = rhi::GraphicsPipeline::ColorMask(0);
+            p->setTargetBlends({noColor});
+        } else if (key.peel) {
             // one fragment per pixel per layer: no blending, depth is written for the next layer
         } else if (key.oit) {
             // accumulation: additive; coverage: c' = a + c * (1 - a) (cleared to 0)
@@ -223,7 +257,8 @@ void MeshRenderer::initialize(GraphicsContext& gfx)
     auto fs = loadShader("mesh.frag");
     auto fsOit = loadShader("mesh_oit.frag");
     auto fsPeel = loadShader("mesh_peel.frag");
-    if (!vs || !fs || !fsOit || !fsPeel) {
+    auto fsABuffer = loadShader("mesh_abuffer.frag");
+    if (!vs || !fs || !fsOit || !fsPeel || !fsABuffer) {
         gfx.log().error("MeshRenderer: built-in shaders are missing from the build");
         return;
     }
@@ -231,6 +266,7 @@ void MeshRenderer::initialize(GraphicsContext& gfx)
     d->fs = fs.value();
     d->fsOit = fsOit.value();
     d->fsPeel = fsPeel.value();
+    d->fsABuffer = fsABuffer.value();
 
     rhi::Device* rhi = gfx.rhi();
     const int align = rhi->ubufAlignment();
@@ -249,6 +285,8 @@ void MeshRenderer::releaseResources(GraphicsContext&)
     d->pipelineIndex.clear();
     d->peelSrbs.clear();
     d->peelOwner = nullptr;
+    d->abSrb.reset();
+    d->abGeneration = 0;
     d->peelSampler.reset();
     d->peelFlagFirst.reset();
     d->peelFlagNext.reset();
@@ -318,16 +356,21 @@ void MeshRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
         if (!gm)
             continue;
         const bool blend = m->opacity < 1.0f;
-        PeelTargets* peelTargets = blend ? ctx.peelTargets() : nullptr;
+        ABufferTargets* aBuffer = blend ? ctx.aBuffer() : nullptr;
+        const bool abuffer = aBuffer != nullptr;
+        PeelTargets* peelTargets = blend && !abuffer ? ctx.peelTargets() : nullptr;
         const bool peel = peelTargets != nullptr;
-        rhi::RenderPassDescriptor* oitRp = (blend && !peel) ? ctx.oitRenderPassDescriptor() : nullptr;
+        rhi::RenderPassDescriptor* oitRp = (blend && !peel && !abuffer) ? ctx.oitRenderPassDescriptor() : nullptr;
         const bool oit = oitRp != nullptr;
         rhi::RenderPassDescriptor* rp = peel ? peelTargets->renderPassDescriptor()
                                             : oit ? oitRp : ctx.renderPassDescriptor();
+        // A-buffer: depth tested against the opaque depth like any translucent surface, never written.
         const PipelineKey key{m->wireframe, m->doubleSided, peel ? true : m->depthTest,
-                              peel ? true : (m->depthWrite && !blend), blend, oit, peel,
+                              peel ? true : (m->depthWrite && !blend), blend, oit, peel, abuffer,
                               (oit || peel) ? 1 : ctx.sampleCount(), rp};
-        rhi::ShaderResourceBindings* layoutSrb = peel ? d->peelSrb(gfx, peelTargets, 0) : d->srb.get();
+        rhi::ShaderResourceBindings* layoutSrb = peel      ? d->peelSrb(gfx, peelTargets, 0)
+                                                 : abuffer ? d->aBufferSrb(gfx, aBuffer)
+                                                           : d->srb.get();
         rhi::GraphicsPipeline* pipeline = layoutSrb ? d->pipelineFor(gfx, key, layoutSrb) : nullptr;
         if (!pipeline)
             continue;
@@ -349,11 +392,14 @@ void MeshRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
         ou.flags[0] = static_cast<std::int32_t>(m->shading);
         const std::uint32_t offset = drawIndex * d->objectStride;
         up->updateDynamicBuffer(d->objectUbo.get(), offset, sizeof(ObjectUbo), &ou);
-        d->draws.push_back({gm, pipeline, offset});
+        d->draws.push_back({gm, pipeline, offset, abuffer});
 
         const double depth = view.normalizedDepth({m->worldDouble.at(0, 3), m->worldDouble.at(1, 3), m->worldDouble.at(2, 3)});
         const std::uint32_t layer = m->layerMask ? static_cast<std::uint32_t>(std::countr_zero(m->layerMask)) : 0u;
-        if (peel)
+        if (abuffer)
+            ctx.submit(categories::ABufferSurface,
+                       sortkey::opaque(layer, m->priority, d->pipelineIndex[pipeline], 0, 0.0), drawIndex);
+        else if (peel)
             ctx.submit(categories::Peeled, sortkey::opaque(layer, m->priority, d->pipelineIndex[pipeline], 0, 0.0),
                        drawIndex);
         else if (oit)
@@ -381,6 +427,10 @@ void MeshRenderer::render(RenderContext& ctx, const RenderQueue& queue)
         rhi::ShaderResourceBindings* srb = d->srb.get();
         if (ctx.peel() && ctx.peelLayer() >= 0)
             srb = d->peelSrb(ctx.graphics(), ctx.peel(), ctx.peelLayer());
+        else if (ctx.aBuffer() && draw.aBuffer)
+            srb = d->aBufferSrb(ctx.graphics(), ctx.aBuffer());
+        if (!srb)
+            continue;
         cb->setShaderResources(srb, 1, &dyn);
         const rhi::CommandBuffer::VertexInput vin(draw.mesh->vertexBuffer.get(), 0);
         cb->setVertexInput(0, 1, &vin, draw.mesh->indexBuffer.get(), 0, rhi::CommandBuffer::IndexUInt32);

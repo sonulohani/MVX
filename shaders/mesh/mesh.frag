@@ -4,12 +4,18 @@
 // This file is part of MVX and is licensed under the MIT License.
 // See the LICENSE file in the project root for the full license text.
 
-#version 440
+#version 450
+#extension GL_GOOGLE_include_directive : require
 
 layout(location = 0) in vec3 vNormal;
 layout(location = 1) in vec3 vWorldPos;
 
-#ifdef MVX_OIT
+#ifdef MVX_ABUFFER
+// A-buffer: the fragment is appended to the pixel's surface list (no colour output). Early depth testing keeps
+// fragments hidden by opaque geometry out of the list.
+layout(early_fragment_tests) in;
+#include "abuffer.glsl"
+#elif defined(MVX_OIT)
 // Weighted blended order-independent transparency: accumulation and coverage targets.
 layout(location = 0) out vec4 accumColor;
 layout(location = 1) out vec4 coverage;
@@ -97,6 +103,8 @@ void main()
     float w = a * clamp(0.03 / (1e-5 + pow(z / 200.0, 4.0)), 1e-2, 3e3);
     accumColor = vec4(c.rgb * a * w, a * w);                 // blended additively
     coverage = vec4(a);                                      // c' = a + c * (1 - a)
+#elif defined(MVX_ABUFFER)
+    abAppend(vec4(c.rgb * c.a, c.a), gl_FragCoord.z, MVX_AB_SURFACES);
 #else
     fragColor = c;
 #endif

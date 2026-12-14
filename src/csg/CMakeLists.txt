@@ -14,3 +14,10 @@ mvx_add_shaders(mvx_csg ID csg_oit
     DEFINES MVX_OIT=1
     OUTPUT csg_resolve_oit.frag
     FILES csg_resolve.frag)
+
+# ... and for the A-buffer (each translucent surface is appended to the per-pixel fragment lists).
+mvx_add_shaders(mvx_csg ID csg_abuffer
+    BASE "${_sh}"
+    DEFINES MVX_ABUFFER=1
+    OUTPUT csg_resolve_abuffer.frag
+    FILES csg_resolve.frag)

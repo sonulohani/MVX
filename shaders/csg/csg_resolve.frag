@@ -5,10 +5,17 @@
 // See the LICENSE file in the project root for the full license text.
 
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 // GPU CSG, step 2: per pixel, sort the crossings by depth, track membership per operand by parity, emit a
 // result surface whenever membership in the remaining solid changes, apply the base's surface mode, drop
 // everything behind the first opaque surface and composite the rest back to front.
+
+#ifdef MVX_ABUFFER
+// A-buffer (translucent resolve only): every surface of the stack is appended at its own depth to the
+// contributor list, so the resolve interleaves it exactly with meshes and volume pieces. No colour output.
+#include "abuffer.glsl"
+#endif
 
 #ifdef MVX_OIT
 // Weighted blended OIT (docs/unified_transparency.md): the stack is one fragment at its nearest surface.
@@ -282,6 +289,12 @@ void main()
     }
 
     vec2 ndcXY = gl_FragCoord.xy / vec2(v.dims.xy) * 2.0 - 1.0;
+#ifdef MVX_ABUFFER
+    for (int s = last; s >= 0; --s) {
+        vec4 c = shade(surfs[s], ndcXY);
+        abAppend(vec4(c.rgb * c.a, c.a), surfs[s].ndcDepth, MVX_AB_RANGED);
+    }
+#else
     vec4 acc = vec4(0.0);  // premultiplied, composited back to front
     for (int s = last; s >= 0; --s) {
         vec4 c = shade(surfs[s], ndcXY);
@@ -299,4 +312,5 @@ void main()
     fragColor = acc;
     gl_FragDepth = surfs[0].ndcDepth;  // opaque stacks: the whole stack is depth-tested as one fragment
 #endif
+#endif // MVX_ABUFFER
 }

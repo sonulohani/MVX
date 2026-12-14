@@ -17,6 +17,7 @@
 #include <mvx/engine/Export.hpp>
 #include <mvx/geometry/MeshProvider.hpp>
 #include <mvx/graphics/GraphicsContext.hpp>
+#include <mvx/rendering/ABufferTargets.hpp>
 #include <mvx/rendering/GpuMeshCache.hpp>
 #include <mvx/rendering/MeshPicker.hpp>
 #include <mvx/rendering/OitTargets.hpp>
@@ -69,6 +70,15 @@ public:
     /// other modes draw nothing for translucent surfaces. WeightedBlended and DepthPeeling still need a
     /// single-sampled target; otherwise the engine falls back to Sorted with a warning.
     void setTransparency(TransparencyMode mode, int depthPeelLayers);
+    /// Like setTransparency(mode, depthPeelLayers), and also the A-buffer pool size (RenderConfig::aBufferNodesPerPixel,
+    /// clamped to 1..64).
+    void setTransparency(TransparencyMode mode, int depthPeelLayers, int aBufferNodesPerPixel);
+    /// The mode the last frame actually used: config().rendering.transparency, or Sorted when the target or the
+    /// device could not support it.
+    [[nodiscard]] TransparencyMode effectiveTransparency() const noexcept { return m_effectiveMode; }
+    /// A-buffer statistics (pool use, dropped fragments; one or more frames late). All zero while the A-buffer
+    /// is not in use.
+    [[nodiscard]] ABufferStats aBufferStats() const noexcept { return m_aBuffer ? m_aBuffer->stats() : ABufferStats{}; }
     [[nodiscard]] GraphicsContext& graphics() noexcept { return *m_graphics; }
     /// Device-wide GPU state of this engine's device (pass it to EngineBuilder::useSharedResources, or use
     /// EngineBuilder::shareResourcesWith, to let another engine share meshes, volumes and accounting).
@@ -157,6 +167,10 @@ private:
     bool m_oitWarned = false;
     std::unique_ptr<PeelTargets> m_peel;
     bool m_peelWarned = false;
+    std::unique_ptr<ABufferTargets> m_aBuffer;
+    bool m_aBufferWarned = false;
+    TransparencyMode m_effectiveMode = TransparencyMode::Sorted;
+    [[nodiscard]] ABufferTargets* aBufferFor(const RenderTargetInfo& target);
     std::unique_ptr<OpaqueDepth> m_opaqueDepth;   ///< sampleable opaque depth, created on first use
     [[nodiscard]] PeelTargets* peelFor(const RenderTargetInfo& target);
     [[nodiscard]] OitTargets* oitFor(const RenderTargetInfo& target);

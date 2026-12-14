@@ -35,11 +35,15 @@ layout(std140, binding = 11) uniform SlabData {
     vec4 bounds;  // x: 1 when nearDepthTex bounds the ray, y: 1 when farDepthTex does
 } slab;
 
+#ifdef MVX_ABUFFER
+#include "abuffer.glsl"
+#endif
+
 #ifdef MVX_OIT
 layout(location = 0) out vec4 accumColor;
 layout(location = 1) out vec4 coverage;
 #else
-layout(location = 0) out vec4 fragColor;
+layout(location = 0) out vec4 fragColor;  // unused by the A-buffer variant (colour writes are off)
 #endif
 
 struct Ray {
@@ -96,11 +100,78 @@ bool setupRay(mat4 ndcToTex, vec2 viewportPx, vec3 vTex, out Ray r)
     return r.tMax > r.tMin;
 }
 
+// ---- A-buffer (TransparencyMode::ABuffer) --------------------------------------------------------------------
+// The ray is cut at the depths of the translucent surfaces in the pixel's surface list; each piece is appended as
+// one fragment at the depth of its midpoint, so the resolve interleaves the pieces exactly with the surfaces.
+// Without MVX_ABUFFER these helpers do nothing.
+#define MVX_AB_MAX_SPLITS 16
+mat4 abTexToClip;
+float abSplitT[MVX_AB_MAX_SPLITS];
+int abSplitCount = 0;
+int abNextSplit = 0;
+float abPieceStart = 0.0;
+
+#ifdef MVX_ABUFFER
+float abTexDepth(vec3 p)
+{
+    vec4 c = abTexToClip * vec4(p, 1.0);
+    return c.z / c.w;
+}
+#endif
+
+// Call once the ray is set up. `texToClip` = viewProj * texToWorld. `cutAtSurfaces`: collect the cuts (DVR).
+void beginRay(mat4 texToClip, mat4 ndcToTex, vec2 viewportPx, Ray r, bool cutAtSurfaces)
+{
+#ifdef MVX_ABUFFER
+    abTexToClip = texToClip;
+    abSplitCount = 0;
+    abNextSplit = 0;
+    abPieceStart = r.tMin;
+    if (!cutAtSurfaces)
+        return;
+    vec2 ndc = gl_FragCoord.xy / viewportPx * 2.0 - 1.0;
+    uint i = abHeads[abPixelIndex()];
+    for (int guard = 0; i != MVX_AB_EMPTY && i < abCapacity && guard < 4096; ++guard) {
+        uvec4 node = abNodes[i];
+        i = node.w;
+        float t = dot(unprojectToTex(ndcToTex, ndc, abNodeDepth(node)) - r.origin, r.dir);
+        if (t <= r.tMin || t >= r.tMax)
+            continue;
+        if (abSplitCount == MVX_AB_MAX_SPLITS && t >= abSplitT[MVX_AB_MAX_SPLITS - 1])
+            continue;   // keep the nearest cuts
+        int j = min(abSplitCount, MVX_AB_MAX_SPLITS - 1);
+        while (j > 0 && abSplitT[j - 1] > t) {
+            abSplitT[j] = abSplitT[j - 1];
+            --j;
+        }
+        abSplitT[j] = t;
+        abSplitCount = min(abSplitCount + 1, MVX_AB_MAX_SPLITS);
+    }
+#endif
+}
+
+// Before integrating the sample at ray parameter t: emits the accumulated piece for every cut in front of t and
+// restarts the accumulation.
+void cutBefore(inout vec4 acc, Ray r, float t)
+{
+#ifdef MVX_ABUFFER
+    while (abNextSplit < abSplitCount && abSplitT[abNextSplit] < t) {
+        float cut = abSplitT[abNextSplit];
+        abAppend(acc, abTexDepth(r.origin + r.dir * (0.5 * (abPieceStart + cut))), MVX_AB_RANGED);
+        acc = vec4(0.0);
+        abPieceStart = cut;
+        ++abNextSplit;
+    }
+#endif
+}
+
 // Writes the premultiplied colour of this pixel's contribution. `midTex` (a point inside the interval) gives
-// the OIT weight its distance.
+// the OIT weight its distance and the A-buffer its depth.
 void emitTranslucent(vec4 premultiplied, vec3 eyeTex, vec3 extentMm, vec3 midTex)
 {
-#ifdef MVX_OIT
+#ifdef MVX_ABUFFER
+    abAppend(premultiplied, abTexDepth(midTex), MVX_AB_RANGED);
+#elif defined(MVX_OIT)
     float a = premultiplied.a;
     if (a <= 0.0)
         discard;
@@ -110,6 +181,16 @@ void emitTranslucent(vec4 premultiplied, vec3 eyeTex, vec3 extentMm, vec3 midTex
     coverage = vec4(a);                                      // c' = a + c * (1 - a)
 #else
     fragColor = premultiplied;
+#endif
+}
+
+// Writes what a DVR loop accumulated: with the A-buffer, the last piece (from the last cut to the end of the ray).
+void emitAccumulated(vec4 acc, Ray r, vec3 eyeTex, vec3 extentMm, vec3 midTex)
+{
+#ifdef MVX_ABUFFER
+    abAppend(acc, abTexDepth(r.origin + r.dir * (0.5 * (abPieceStart + r.tMax))), MVX_AB_RANGED);
+#else
+    emitTranslucent(acc, eyeTex, extentMm, midTex);
 #endif
 }
 

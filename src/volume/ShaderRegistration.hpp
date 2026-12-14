@@ -9,6 +9,8 @@
 #include <mvx/detail/shaders_volume.hpp>
 #include <mvx/detail/shaders_volume_oit.hpp>
 #include <mvx/detail/shaders_streamed_volume_oit.hpp>
+#include <mvx/detail/shaders_volume_abuffer.hpp>
+#include <mvx/detail/shaders_streamed_volume_abuffer.hpp>
 
 namespace mvx {
 
@@ -17,6 +19,8 @@ inline void registerVolumeShaders()
     detail::registerShaders_volume();
     detail::registerShaders_volume_oit();
     detail::registerShaders_streamed_volume_oit();
+    detail::registerShaders_volume_abuffer();
+    detail::registerShaders_streamed_volume_abuffer();
 }
 
 } // namespace mvx

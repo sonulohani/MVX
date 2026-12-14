@@ -26,6 +26,8 @@ if(NOT MVX_GLSLC)
 endif()
 
 set(MVX_EMBED_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/EmbedSpirv.cmake")
+# GLSL snippets shared by the shaders of several modules (#include "abuffer.glsl", ...).
+get_filename_component(MVX_SHADER_COMMON_DIR "${CMAKE_CURRENT_LIST_DIR}/../shaders/common" ABSOLUTE)
 
 function(mvx_add_shaders target)
     cmake_parse_arguments(ARG "" "ID;BASE;OUTPUT" "FILES;DEFINES" ${ARGN})
@@ -43,7 +45,7 @@ function(mvx_add_shaders target)
     endforeach()
 
     # Shared GLSL snippets (#include "x.glsl", GL_GOOGLE_include_directive) next to the shaders are dependencies.
-    file(GLOB include_files CONFIGURE_DEPENDS "${ARG_BASE}/*.glsl")
+    file(GLOB include_files CONFIGURE_DEPENDS "${ARG_BASE}/*.glsl" "${MVX_SHADER_COMMON_DIR}/*.glsl")
 
     set(spv_files "")
     set(names "")
@@ -58,7 +60,7 @@ function(mvx_add_shaders target)
         add_custom_command(
             OUTPUT "${spv}"
             COMMAND ${CMAKE_COMMAND} -E make_directory "${out_dir}"
-            COMMAND "${MVX_GLSLC}" --target-env=vulkan1.0 -O ${define_args} "${abs}" -o "${spv}"
+            COMMAND "${MVX_GLSLC}" --target-env=vulkan1.0 -O -I "${MVX_SHADER_COMMON_DIR}" ${define_args} "${abs}" -o "${spv}"
             DEPENDS "${abs}" ${include_files}
             COMMENT "glslc ${name}"
             VERBATIM)

@@ -68,12 +68,13 @@ struct PipelineKey {
     rhi::RenderPassDescriptor* rp;          // collect and opaque resolve: the view's
     rhi::RenderPassDescriptor* rpBlend;     // translucent resolve: the view's, or the OIT targets'
     bool oit;
+    bool abuffer;                           // translucent resolve appends to the A-buffer
     friend bool operator==(const PipelineKey&, const PipelineKey&) = default;
 };
 struct PipelineKeyHash {
     std::size_t operator()(const PipelineKey& k) const noexcept
     {
-        return (std::hash<const void*>{}(k.rp) * 31 + std::hash<const void*>{}(k.rpBlend)) * 31 + static_cast<std::size_t>(k.samples) * 2 + (k.oit ? 1 : 0);
+        return (std::hash<const void*>{}(k.rp) * 31 + std::hash<const void*>{}(k.rpBlend)) * 31 + static_cast<std::size_t>(k.samples) * 4 + (k.oit ? 1 : 0) + (k.abuffer ? 2 : 0);
     }
 };
 struct Pipelines {
@@ -93,7 +94,7 @@ struct Pending {
 } // namespace
 
 struct CsgRenderer::Impl {
-    rhi::Shader collectVs, collectFs, resolveVs, resolveFs, resolveFsOit;
+    rhi::Shader collectVs, collectFs, resolveVs, resolveFs, resolveFsOit, resolveFsABuffer;
     SlabFlags slabFlags;
     RhiPtr<rhi::Sampler> depthSampler;
     std::map<SlabBindingKey, RhiPtr<rhi::ShaderResourceBindings>> resolveSrbs;   // per depth interval
@@ -137,15 +138,18 @@ struct CsgRenderer::Impl {
             return it->second.get();
         const auto f = rhi::ShaderResourceBinding::FragmentStage;
         auto srb = adopt(rhi->newShaderResourceBindings());
-        srb->setBindings({rhi::ShaderResourceBinding::uniformBufferWithDynamicOffset(0, f, viewUbo.get(), sizeof(ViewUbo)),
-                          rhi::ShaderResourceBinding::uniformBuffer(1, f, tablesUbo.get()),
-                          rhi::ShaderResourceBinding::bufferLoadStore(2, f, counts.get()),
-                          rhi::ShaderResourceBinding::bufferLoadStore(3, f, records.get()),
-                          rhi::ShaderResourceBinding::bufferLoadStore(4, f, stats.get()),
-                          rhi::ShaderResourceBinding::sampledTexture(5, f, const_cast<rhi::Texture*>(key.opaque), depthSampler.get()),
-                          rhi::ShaderResourceBinding::sampledTexture(6, f, const_cast<rhi::Texture*>(key.nearDepth), depthSampler.get()),
-                          rhi::ShaderResourceBinding::sampledTexture(7, f, const_cast<rhi::Texture*>(key.farDepth), depthSampler.get()),
-                          rhi::ShaderResourceBinding::uniformBuffer(8, f, const_cast<rhi::Buffer*>(key.flags))});
+        std::vector<rhi::ShaderResourceBinding> bindings{
+            rhi::ShaderResourceBinding::uniformBufferWithDynamicOffset(0, f, viewUbo.get(), sizeof(ViewUbo)),
+            rhi::ShaderResourceBinding::uniformBuffer(1, f, tablesUbo.get()),
+            rhi::ShaderResourceBinding::bufferLoadStore(2, f, counts.get()),
+            rhi::ShaderResourceBinding::bufferLoadStore(3, f, records.get()),
+            rhi::ShaderResourceBinding::bufferLoadStore(4, f, stats.get()),
+            rhi::ShaderResourceBinding::sampledTexture(5, f, const_cast<rhi::Texture*>(key.opaque), depthSampler.get()),
+            rhi::ShaderResourceBinding::sampledTexture(6, f, const_cast<rhi::Texture*>(key.nearDepth), depthSampler.get()),
+            rhi::ShaderResourceBinding::sampledTexture(7, f, const_cast<rhi::Texture*>(key.farDepth), depthSampler.get()),
+            rhi::ShaderResourceBinding::uniformBuffer(8, f, const_cast<rhi::Buffer*>(key.flags))};
+        appendABufferBindings(bindings, key);   // A-buffer lists (TransparencyMode::ABuffer)
+        srb->setBindings(std::move(bindings));
         if (!srb->create())
             return nullptr;
         if (resolveSrbs.size() > 64)
@@ -218,7 +222,9 @@ struct CsgRenderer::Impl {
         auto makeResolve = [&](bool opaque) {
             auto p = adopt(rhi->newGraphicsPipeline());
             p->setShaderStages({{rhi::ShaderStage::Vertex, resolveVs},
-                                {rhi::ShaderStage::Fragment, !opaque && key.oit ? resolveFsOit : resolveFs}});
+                                {rhi::ShaderStage::Fragment, !opaque && key.abuffer ? resolveFsABuffer
+                                                             : !opaque && key.oit   ? resolveFsOit
+                                                                                    : resolveFs}});
             p->setVertexInputLayout({});
             p->setSampleCount(opaque ? key.samples : (key.oit ? 1 : key.samples));
             p->setTopology(rhi::GraphicsPipeline::Triangles);
@@ -228,7 +234,11 @@ struct CsgRenderer::Impl {
             p->setDepthTest(opaque);
             p->setDepthWrite(opaque);
             p->setDepthOp(rhi::GraphicsPipeline::Less);
-            if (!opaque && key.oit) {
+            if (!opaque && key.abuffer) {
+                rhi::GraphicsPipeline::TargetBlend noColor;   // the shader appends to the A-buffer
+                noColor.colorWrite = rhi::GraphicsPipeline::ColorMask(0);
+                p->setTargetBlends({noColor});
+            } else if (!opaque && key.oit) {
                 rhi::GraphicsPipeline::TargetBlend accum, coverage;   // weighted blended OIT, see MeshRenderer
                 accum.enable = true;
                 accum.srcColor = accum.srcAlpha = rhi::GraphicsPipeline::One;
@@ -299,7 +309,8 @@ void CsgRenderer::initialize(GraphicsContext& gfx)
     auto rvs = loadShader("csg_resolve.vert");
     auto rfs = loadShader("csg_resolve.frag");
     auto rfsOit = loadShader("csg_resolve_oit.frag");
-    if (!cvs || !cfs || !rvs || !rfs || !rfsOit) {
+    auto rfsABuffer = loadShader("csg_resolve_abuffer.frag");
+    if (!cvs || !cfs || !rvs || !rfs || !rfsOit || !rfsABuffer) {
         gfx.log().error("CsgRenderer: built-in shaders are missing from the build");
         return;
     }
@@ -308,6 +319,7 @@ void CsgRenderer::initialize(GraphicsContext& gfx)
     d->resolveVs = rvs.value();
     d->resolveFs = rfs.value();
     d->resolveFsOit = rfsOit.value();
+    d->resolveFsABuffer = rfsABuffer.value();
 
     rhi::Device* rhi = gfx.rhi();
     const int align = rhi->ubufAlignment();
@@ -424,10 +436,12 @@ void CsgRenderer::prepare(const RenderScene& scene, FramePrepareContext& ctx)
     d->slabFlags.update(up);
     d->baseRange = TranslucentRange{};
     d->baseRange.opaqueDepth = ctx.opaqueDepthTexture();
+    d->baseRange.aBuffer = ctx.aBuffer();
     rhi::ShaderResourceBindings* layoutSrb = d->resolveSrbFor(gfx.rhi(), d->baseRange);
     const bool oit = ctx.transparencyMode() == TransparencyMode::WeightedBlended;
+    const bool abuffer = ctx.transparencyMode() == TransparencyMode::ABuffer;
     Pipelines* pl = layoutSrb ? d->pipelinesFor(gfx, {oit ? 1 : ctx.sampleCount(), ctx.renderPassDescriptor(),
-                                                      ctx.translucentRenderPassDescriptor(), oit},
+                                                      ctx.translucentRenderPassDescriptor(), oit, abuffer},
                                                 layoutSrb)
                               : nullptr;
     if (!pl)

@@ -32,9 +32,10 @@
 
 namespace mvx {
 
-/// Counters reported for every rendered frame (profiling hook).
 class PeelTargets;
+class ABufferTargets;
 
+/// Counters reported for every rendered frame (profiling hook).
 struct FrameStats {
     std::uint32_t passesExecuted = 0;
     std::uint32_t passesSkipped = 0;
@@ -99,6 +100,11 @@ public:
     /// Non-null when depth peeling is active this frame: translucent geometry goes to
     /// categories::Peeled and its pipelines target peel->renderPassDescriptor().
     [[nodiscard]] PeelTargets* peelTargets() const noexcept { return m_peel; }
+    /// Non-null when the A-buffer is active this frame (TransparencyMode::ABuffer): translucent surfaces append to
+    /// its lists from categories::ABufferSurface (pipelines against renderPassDescriptor(), sampleCount() samples,
+    /// colour writes off, depth test on, depth writes off, the MVX_ABUFFER shader variant with the bindings of
+    /// ABufferTargets::appendBindings()).
+    [[nodiscard]] ABufferTargets* aBuffer() const noexcept { return m_aBuffer; }
     /// MSAA sample count pipelines must use (rhi::GraphicsPipeline::setSampleCount).
     [[nodiscard]] int sampleCount() const noexcept { return m_sampleCount; }
 
@@ -110,7 +116,8 @@ public:
     /// integrates its own colour along each pixel, like a volume or the CSG result): the OIT targets' descriptor
     /// (two colour outputs, MVX_OIT shader variant) when transparencyMode() is WeightedBlended, otherwise the view's.
     /// The fragment shader outputs premultiplied colour; blend with One / OneMinusSrcAlpha (OIT: accumulate and
-    /// coverage blends as MeshRenderer sets them up).
+    /// coverage blends as MeshRenderer sets them up; ABuffer: no colour output, the MVX_ABUFFER variant appends to
+    /// the contributor lists, see TranslucentRange::aBuffer).
     [[nodiscard]] rhi::RenderPassDescriptor* translucentRenderPassDescriptor() const noexcept
     {
         return m_mode == TransparencyMode::WeightedBlended && m_oitRp ? m_oitRp : m_rp;
@@ -122,6 +129,7 @@ public:
     {
         submit(m_mode == TransparencyMode::WeightedBlended ? categories::OitTransparent
                : m_mode == TransparencyMode::DepthPeeling  ? categories::Slab
+               : m_mode == TransparencyMode::ABuffer       ? categories::ABufferRanged
                                                            : categories::Transparent,
                sortKey, payload);
     }
@@ -139,6 +147,7 @@ public:
     [[nodiscard]] bool opaqueDepthAvailable() const noexcept { return m_depthAvailable; }
     /// Engine use.
     void setTransparencyMode(TransparencyMode mode) noexcept { m_mode = mode; }
+    void setABuffer(ABufferTargets* aBuffer) noexcept { m_aBuffer = aBuffer; }
     void setOpaqueDepth(OpaqueDepth* depth, Size size, rhi::Texture* targetDepth) noexcept
     {
         m_opaqueDepth = depth;
@@ -173,6 +182,7 @@ private:
     int m_sampleCount = 1;
     rhi::RenderPassDescriptor* m_oitRp = nullptr;
     PeelTargets* m_peel = nullptr;
+    ABufferTargets* m_aBuffer = nullptr;
     TransparencyMode m_mode = TransparencyMode::Sorted;
     OpaqueDepth* m_opaqueDepth = nullptr;
     Size m_targetSize;
@@ -190,6 +200,10 @@ struct TranslucentRange {
     /// True for the last draw of this renderer's entry in this frame's translucent stage (Sorted and OIT: always
     /// true; DepthPeeling: the nearest slab). For per-frame bookkeeping that must run once, after all draws.
     bool last = true;
+    /// TransparencyMode::ABuffer: the lists to append to (nullptr otherwise). A contributor appends one fragment
+    /// per piece of its interval (premultiplied colour, depth of the piece's midpoint) to the contributor list and
+    /// may read the complete surface list to cut its interval at the surfaces (see shaders/common/abuffer.glsl).
+    ABufferTargets* aBuffer = nullptr;
 };
 
 /// Passed to IRenderer::render(); valid only inside a render pass.
@@ -211,6 +225,8 @@ public:
     /// While drawing entries submitted with FramePrepareContext::submitTranslucent(): the depth interval to draw.
     [[nodiscard]] const TranslucentRange& translucentRange() const noexcept { return m_range; }
     void setTranslucentRange(const TranslucentRange& range) noexcept { m_range = range; }
+    /// The A-buffer while TransparencyMode::ABuffer is active (also outside translucentRange() draws), else nullptr.
+    [[nodiscard]] ABufferTargets* aBuffer() const noexcept { return m_range.aBuffer; }
     /// Renderers report draws so FrameStats stays accurate.
     void countDraw(std::uint32_t n = 1) const noexcept { m_stats.drawCalls += n; }
 

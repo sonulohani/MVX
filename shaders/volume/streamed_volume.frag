@@ -74,6 +74,7 @@ void main()
     if (!setupRay(u.ndcToTex, u.viewport.xy, vTex, ray))
         discard;
     int mode = int(u.params.w + 0.5);
+    beginRay(u.viewProj * u.texToWorld, u.ndcToTex, u.viewport.xy, ray, mode == 0);
     float opacity = u.params.z;
     vec3 mid = ray.origin + ray.dir * (0.5 * (ray.tMin + ray.tMax));
 
@@ -125,6 +126,7 @@ void main()
     vec3 light = normalize(u.lightDir.xyz);
     vec4 acc = vec4(0.0);
     for (int i = 0; i < 4096 && t <= ray.tMax; ++i) {
+        cutBefore(acc, ray, t);
         vec3 p = ray.origin + ray.dir * t;
         float w;
         if (!fetchWindowed(p, w)) {
@@ -151,5 +153,5 @@ void main()
         if (acc.a > 0.99)
             break;
     }
-    emitTranslucent(acc, u.eyeTex.xyz, u.extentMm.xyz, mid);
+    emitAccumulated(acc, ray, u.eyeTex.xyz, u.extentMm.xyz, mid);
 }

@@ -8,6 +8,7 @@
 
 #include <mvx/detail/shaders_csg.hpp>
 #include <mvx/detail/shaders_csg_oit.hpp>
+#include <mvx/detail/shaders_csg_abuffer.hpp>
 
 namespace mvx {
 
@@ -15,6 +16,7 @@ inline void registerCsgShaders()
 {
     detail::registerShaders_csg();
     detail::registerShaders_csg_oit();
+    detail::registerShaders_csg_abuffer();
 }
 
 } // namespace mvx

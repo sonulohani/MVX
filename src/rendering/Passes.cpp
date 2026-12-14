@@ -89,6 +89,50 @@ void DepthPeelPass::execute(RenderPassContext& ctx)
     ctx.drawQueueInterleaved(categories::Annotation);
 }
 
+void ABufferCollectPass::execute(RenderPassContext& ctx)
+{
+    if (!ctx.aBuffer())
+        return;
+    const bool surfaces = !ctx.queueEmpty(categories::ABufferSurface);
+    const bool ranged = !ctx.queueEmpty(categories::ABufferRanged);
+    if (!surfaces && !ranged)
+        return;
+    ctx.recordOpaqueDepth();
+    if (surfaces) {
+        auto scope = ctx.beginRenderPass(m_color, m_depth, LoadOp::Load);
+        ctx.drawQueue(categories::ABufferSurface);
+    }
+    // A new render pass: the surface lists are complete (and visible) before any contributor reads them.
+    if (ranged) {
+        auto scope = ctx.beginRenderPass(m_color, m_depth, LoadOp::Load);
+        ctx.drawQueueInterleaved(categories::ABufferRanged);
+    }
+}
+
+void ABufferResolvePass::execute(RenderPassContext& ctx)
+{
+    ABufferTargets* ab = ctx.aBuffer();
+    if (!ab)
+        return;
+    const bool fragments = !ctx.queueEmpty(categories::ABufferSurface) || !ctx.queueEmpty(categories::ABufferRanged);
+    if (!fragments && ctx.queueEmpty(categories::Annotation))
+        return;
+    auto scope = ctx.beginRenderPass(m_color, m_depth, LoadOp::Load);
+    if (fragments)
+        ab->resolve(ctx.commandBuffer(), ctx.target().renderPassDescriptor, ctx.target().sampleCount);
+    ctx.drawQueueInterleaved(categories::Annotation);
+}
+
+namespace {
+void addABufferPasses(RenderGraph& g)
+{
+    g.addPass<ABufferCollectPass>(g.viewColor(), g.viewDepth());
+    const PassId collect = g.lastPassId();
+    g.addPass<ABufferResolvePass>(g.viewColor(), g.viewDepth());
+    g.addOrderConstraint(collect, g.lastPassId());
+}
+} // namespace
+
 void addTranslucentPasses(RenderGraph& g, TransparencyMode mode)
 {
     g.addPass<TransparentPass>(g.viewColor(), g.viewDepth());
@@ -99,6 +143,8 @@ void addTranslucentPasses(RenderGraph& g, TransparencyMode mode)
         g.addOrderConstraint(accumulate, g.lastPassId());
     } else if (mode == TransparencyMode::DepthPeeling) {
         g.addPass<DepthPeelPass>(g.viewColor(), g.viewDepth());
+    } else if (mode == TransparencyMode::ABuffer) {
+        addABufferPasses(g);
     }
 }
 
@@ -110,6 +156,15 @@ void addTranslucentPassesForAllModes(RenderGraph& g)
     g.addPass<OitCompositePass>(g.viewColor(), g.viewDepth());
     g.addOrderConstraint(accumulate, g.lastPassId());
     g.addPass<DepthPeelPass>(g.viewColor(), g.viewDepth());
+    addABufferPasses(g);
+}
+
+RenderGraph makeABufferRenderGraph()
+{
+    RenderGraph g;
+    g.addPass<OpaquePass>(g.viewColor(), g.viewDepth());
+    addTranslucentPasses(g, TransparencyMode::ABuffer);
+    return g;
 }
 
 RenderGraph makeDepthPeelingRenderGraph()

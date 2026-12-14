@@ -18,6 +18,8 @@ Result<void> EngineConfig::validate() const
         return makeError(ErrorCode::InvalidConfiguration, "rendering.sampleCount must be 1, 2, 4, 8 or 16");
     if (rendering.depthPeelLayers < 1 || rendering.depthPeelLayers > 8)
         return makeError(ErrorCode::InvalidConfiguration, "rendering.depthPeelLayers must be between 1 and 8");
+    if (rendering.aBufferNodesPerPixel < 1 || rendering.aBufferNodesPerPixel > 64)
+        return makeError(ErrorCode::InvalidConfiguration, "rendering.aBufferNodesPerPixel must be between 1 and 64");
     if (resources.gpuMemoryBudget == 0)
         return makeError(ErrorCode::InvalidConfiguration, "resources.gpuMemoryBudget must be greater than 0");
     if (resources.meshEvictionFrames == 0)

@@ -49,17 +49,27 @@ Result<void> Engine::setRenderGraph(RenderGraph graph)
 
 void Engine::setTransparency(TransparencyMode mode, int depthPeelLayers)
 {
+    setTransparency(mode, depthPeelLayers, m_config.rendering.aBufferNodesPerPixel);
+}
+
+void Engine::setTransparency(TransparencyMode mode, int depthPeelLayers, int aBufferNodesPerPixel)
+{
     depthPeelLayers = std::clamp(depthPeelLayers, 1, 8);
-    if (m_config.rendering.transparency == mode && m_config.rendering.depthPeelLayers == depthPeelLayers)
+    aBufferNodesPerPixel = std::clamp(aBufferNodesPerPixel, 1, ABufferTargets::kMaxNodesPerPixel);
+    if (m_config.rendering.transparency == mode && m_config.rendering.depthPeelLayers == depthPeelLayers &&
+        m_config.rendering.aBufferNodesPerPixel == aBufferNodesPerPixel)
         return;
     m_config.rendering.transparency = mode;
     m_config.rendering.depthPeelLayers = depthPeelLayers;
-    // The targets of the previous mode are rebuilt on demand (oitFor / peelFor); a peel target also rebuilds when
-    // only the layer count changed.
+    m_config.rendering.aBufferNodesPerPixel = aBufferNodesPerPixel;
+    // The targets of the previous mode are rebuilt on demand (oitFor / peelFor / aBufferFor); a peel target also
+    // rebuilds when only the layer count changed, the A-buffer when only its pool size did.
     m_oit.reset();
     m_peel.reset();
+    m_aBuffer.reset();
     m_oitWarned = false;
     m_peelWarned = false;
+    m_aBufferWarned = false;
 }
 
 std::shared_ptr<const SceneRenderData> Engine::extract(Scene& scene)
@@ -152,6 +162,26 @@ PeelTargets* Engine::peelFor(const RenderTargetInfo& target)
     return m_peel.get();
 }
 
+ABufferTargets* Engine::aBufferFor(const RenderTargetInfo& target)
+{
+    if (m_config.rendering.transparency != TransparencyMode::ABuffer)
+        return nullptr;
+    const int nodes = m_config.rendering.aBufferNodesPerPixel;
+    if (m_aBuffer && m_aBuffer->size() == target.size && m_aBuffer->sampleCount() == target.sampleCount)
+        return m_aBuffer.get();
+    m_aBuffer.reset();
+    std::string why;
+    if (auto r = ABufferTargets::create(*m_graphics, target.size, nodes, target.sampleCount); r)
+        m_aBuffer = std::move(r).value();
+    else
+        why = r.error().message;
+    if (!m_aBuffer && !m_aBufferWarned) {
+        m_log.warning("A-buffer unavailable (" + why + "); drawing translucent meshes sorted");
+        m_aBufferWarned = true;
+    }
+    return m_aBuffer.get();
+}
+
 Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
                                       const RenderTargetInfo& target, rhi::CommandBuffer* hostCb,
                                       const RenderOptions& options)
@@ -191,9 +221,12 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
 
     OitTargets* oit = oitFor(target);
     PeelTargets* peel = peelFor(target);
-    const TransparencyMode mode = oit    ? TransparencyMode::WeightedBlended
-                                  : peel ? TransparencyMode::DepthPeeling
-                                         : TransparencyMode::Sorted;   // what the target and device allow
+    ABufferTargets* aBuffer = aBufferFor(target);
+    const TransparencyMode mode = oit       ? TransparencyMode::WeightedBlended
+                                  : peel    ? TransparencyMode::DepthPeeling
+                                  : aBuffer ? TransparencyMode::ABuffer
+                                            : TransparencyMode::Sorted;   // what the target and device allow
+    m_effectiveMode = mode;
     if (!m_opaqueDepth)
         m_opaqueDepth = std::make_unique<OpaqueDepth>(*m_graphics);
     m_opaqueDepth->beginFrame();
@@ -215,7 +248,10 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
                              frameIndex, m_log, stats, target.sampleCount,
                              oit ? oit->renderPassDescriptor() : nullptr, peel);
     prep.setTransparencyMode(mode);
+    prep.setABuffer(aBuffer);
     prep.setOpaqueDepth(m_opaqueDepth.get(), target.size, target.depth);
+    if (aBuffer)
+        aBuffer->beginFrame(updates);   // resets the node counter before anything appends
     for (std::uint32_t index : m_renderers.drawOrder()) {
         prep.setCurrentRenderer(index);
         m_renderers.at(index)->prepare(m_renderScene, prep);
@@ -227,11 +263,14 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
                                   m_compiled->viewColor(), m_compiled->viewDepth());
     passContext.setOit(oit);
     passContext.setPeel(peel);
+    passContext.setABuffer(aBuffer);
     passContext.setOpaqueDepth(m_opaqueDepth.get());
     passContext.setTransparencyMode(mode);
     executeRenderGraph(*m_compiled, passContext);
     for (std::uint32_t index : m_renderers.drawOrder())
         m_renderers.at(index)->finishFrame(cb);
+    if (aBuffer && (!m_queues.queue(categories::ABufferSurface).empty() || !m_queues.queue(categories::ABufferRanged).empty()))
+        aBuffer->scheduleStatsReadback(cb);
 
     if (target.sampleCount > 1) {
         // Resolve the multisampled image into the single-sampled colour texture.
@@ -254,6 +293,8 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
     stats.meshUploads = static_cast<std::uint32_t>(m_meshCache->uploadCount() - uploadsBefore);
     if (m_meshCache->deferredCount() != deferredBefore)
         stats.redrawRequested = true;   // a mesh uploaded by another view is not usable in this frame yet
+    if (m_aBuffer && m_aBuffer->statsPending())
+        stats.redrawRequested = true;   // the A-buffer statistics land with a later frame
     stats.cpuMilliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return stats;
 }
@@ -341,6 +382,8 @@ void Engine::releaseGpuResources()
         return;
     m_picker.release();
     m_oit.reset();
+    m_peel.reset();
+    m_aBuffer.reset();
     m_opaqueDepth.reset();
     m_meshCache->releaseAll();
     m_renderers.releaseAll(*m_graphics);

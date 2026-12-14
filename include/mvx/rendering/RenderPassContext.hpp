@@ -10,6 +10,7 @@
 #include <utility>
 
 #include <mvx/rendering/RenderGraph.hpp>
+#include <mvx/rendering/ABufferTargets.hpp>
 #include <mvx/rendering/OitTargets.hpp>
 #include <mvx/rendering/OpaqueDepth.hpp>
 #include <mvx/rendering/PeelTargets.hpp>
@@ -62,6 +63,10 @@ public:
     /// Depth peeling state, or nullptr when it is not active for this frame.
     [[nodiscard]] PeelTargets* peel() const noexcept { return m_peel; }
     void setPeel(PeelTargets* peel) noexcept { m_peel = peel; }
+    /// A-buffer state, or nullptr when TransparencyMode::ABuffer is not active for this frame. Also handed to
+    /// renderers through translucentRange().aBuffer.
+    [[nodiscard]] ABufferTargets* aBuffer() const noexcept { return m_range.aBuffer; }
+    void setABuffer(ABufferTargets* aBuffer) noexcept { m_range.aBuffer = aBuffer; }
     /// Layer reported to renderers by drawQueue() (-1 outside peeling).
     void setPeelLayer(int layer) noexcept { m_peelLayer = layer; }
     /// Copy of the opaque depth (OpaqueDepth), or nullptr when no renderer asked for it this frame.

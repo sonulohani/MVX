@@ -70,6 +70,7 @@ struct DrawSlot {
 
 struct PipelineKey {
     bool oit;
+    bool abuffer;
     int samples;
     rhi::RenderPassDescriptor* rp;
     friend bool operator==(const PipelineKey&, const PipelineKey&) = default;
@@ -77,7 +78,7 @@ struct PipelineKey {
 struct PipelineKeyHash {
     std::size_t operator()(const PipelineKey& k) const noexcept
     {
-        return std::hash<const void*>{}(k.rp) * 31 + static_cast<std::size_t>(k.samples) * 7 + (k.oit ? 1 : 0);
+        return std::hash<const void*>{}(k.rp) * 31 + static_cast<std::size_t>(k.samples) * 7 + (k.oit ? 1 : 0) + (k.abuffer ? 2 : 0);
     }
 };
 
@@ -114,7 +115,7 @@ std::uint64_t mix(std::uint64_t h, std::uint64_t v)
 struct StreamingVolumeRenderer::Impl {
     std::shared_ptr<IBrickedVolumeProvider> provider;
     std::shared_ptr<StreamingControl> control;
-    rhi::Shader vs, fs, fsOit;
+    rhi::Shader vs, fs, fsOit, fsABuffer;
     RhiPtr<rhi::Buffer> ubo;
     SlabFlags flags;
     RhiPtr<rhi::Sampler> linear, nearest, depthSampler;
@@ -257,15 +258,17 @@ struct StreamingVolumeRenderer::Impl {
         const auto vert = rhi::ShaderResourceBinding::VertexStage;
         const auto frag = rhi::ShaderResourceBinding::FragmentStage;
         auto srb = adopt(rhi->newShaderResourceBindings());
-        srb->setBindings(
-            {rhi::ShaderResourceBinding::uniformBufferWithDynamicOffset(0, vert | frag, ubo.get(), sizeof(StreamUbo)),
-             rhi::ShaderResourceBinding::sampledTexture(1, frag, const_cast<rhi::Texture*>(s.boundAtlas), linear.get()),
-             rhi::ShaderResourceBinding::sampledTexture(2, frag, const_cast<rhi::Texture*>(s.boundLut), linear.get()),
-             rhi::ShaderResourceBinding::sampledTexture(3, frag, const_cast<rhi::Texture*>(s.boundPages), nearest.get()),
-             rhi::ShaderResourceBinding::sampledTexture(8, frag, const_cast<rhi::Texture*>(key.opaque), depthSampler.get()),
-             rhi::ShaderResourceBinding::sampledTexture(9, frag, const_cast<rhi::Texture*>(key.nearDepth), depthSampler.get()),
-             rhi::ShaderResourceBinding::sampledTexture(10, frag, const_cast<rhi::Texture*>(key.farDepth), depthSampler.get()),
-             rhi::ShaderResourceBinding::uniformBuffer(11, frag, const_cast<rhi::Buffer*>(key.flags))});
+        std::vector<rhi::ShaderResourceBinding> bindings{
+            rhi::ShaderResourceBinding::uniformBufferWithDynamicOffset(0, vert | frag, ubo.get(), sizeof(StreamUbo)),
+            rhi::ShaderResourceBinding::sampledTexture(1, frag, const_cast<rhi::Texture*>(s.boundAtlas), linear.get()),
+            rhi::ShaderResourceBinding::sampledTexture(2, frag, const_cast<rhi::Texture*>(s.boundLut), linear.get()),
+            rhi::ShaderResourceBinding::sampledTexture(3, frag, const_cast<rhi::Texture*>(s.boundPages), nearest.get()),
+            rhi::ShaderResourceBinding::sampledTexture(8, frag, const_cast<rhi::Texture*>(key.opaque), depthSampler.get()),
+            rhi::ShaderResourceBinding::sampledTexture(9, frag, const_cast<rhi::Texture*>(key.nearDepth), depthSampler.get()),
+            rhi::ShaderResourceBinding::sampledTexture(10, frag, const_cast<rhi::Texture*>(key.farDepth), depthSampler.get()),
+            rhi::ShaderResourceBinding::uniformBuffer(11, frag, const_cast<rhi::Buffer*>(key.flags))};
+        appendABufferBindings(bindings, key);   // A-buffer lists (TransparencyMode::ABuffer)
+        srb->setBindings(std::move(bindings));
         if (!srb->create())
             return nullptr;
         if (s.srbs.size() > 64)
@@ -278,14 +281,19 @@ struct StreamingVolumeRenderer::Impl {
         if (auto it = pipelines.find(key); it != pipelines.end())
             return it->second.get();
         auto p = adopt(gfx.rhi()->newGraphicsPipeline());
-        p->setShaderStages({{rhi::ShaderStage::Vertex, vs}, {rhi::ShaderStage::Fragment, key.oit ? fsOit : fs}});
+        p->setShaderStages({{rhi::ShaderStage::Vertex, vs}, {rhi::ShaderStage::Fragment, key.abuffer ? fsABuffer : key.oit ? fsOit : fs}});
         p->setVertexInputLayout({});
         p->setSampleCount(key.samples);
         p->setTopology(rhi::GraphicsPipeline::Triangles);
         p->setCullMode(rhi::GraphicsPipeline::None); // the shader keeps only the fragment of the exit face
         p->setDepthTest(false);                       // occlusion is done in the shader (opaque depth copy)
         p->setDepthWrite(false);
-        if (key.oit) {
+        if (key.abuffer) {
+            // the shader appends to the A-buffer; nothing reaches the colour attachment
+            rhi::GraphicsPipeline::TargetBlend noColor;
+            noColor.colorWrite = rhi::GraphicsPipeline::ColorMask(0);
+            p->setTargetBlends({noColor});
+        } else if (key.oit) {
             // weighted blended OIT: accumulation is additive; coverage: c' = a + c * (1 - a)
             rhi::GraphicsPipeline::TargetBlend accum, coverage;
             accum.enable = true;
@@ -384,13 +392,15 @@ void StreamingVolumeRenderer::initialize(GraphicsContext& gfx)
     auto vs = loadShader("streamed_volume.vert");
     auto fs = loadShader("streamed_volume.frag");
     auto fsOit = loadShader("streamed_volume_oit.frag");
-    if (!vs || !fs || !fsOit) {
+    auto fsABuffer = loadShader("streamed_volume_abuffer.frag");
+    if (!vs || !fs || !fsOit || !fsABuffer) {
         gfx.log().error("StreamingVolumeRenderer: built-in shaders are missing from the build");
         return;
     }
     d->vs = vs.value();
     d->fs = fs.value();
     d->fsOit = fsOit.value();
+    d->fsABuffer = fsABuffer.value();
     rhi::Device* rhi = gfx.rhi();
     const int align = rhi->ubufAlignment();
     d->stride = static_cast<std::uint32_t>((sizeof(StreamUbo) + align - 1) / align * align);
@@ -457,6 +467,7 @@ void StreamingVolumeRenderer::prepare(const RenderScene& scene, FramePrepareCont
     d->flags.update(up);
     TranslucentRange baseRange;
     baseRange.opaqueDepth = ctx.opaqueDepthTexture();
+    baseRange.aBuffer = ctx.aBuffer();
     for (const StreamedVolumeItem* item : eligible) {
         const auto source = d->provider->source(item->volume);
         if (!source)
@@ -625,7 +636,8 @@ void StreamingVolumeRenderer::prepare(const RenderScene& scene, FramePrepareCont
         up->updateDynamicBuffer(d->ubo.get(), offset, sizeof(StreamUbo), &u);
 
         const bool oit = ctx.transparencyMode() == TransparencyMode::WeightedBlended;
-        const PipelineKey key{oit, oit ? 1 : ctx.sampleCount(), ctx.translucentRenderPassDescriptor()};
+        const bool abuffer = ctx.transparencyMode() == TransparencyMode::ABuffer;
+        const PipelineKey key{oit, abuffer, oit ? 1 : ctx.sampleCount(), ctx.translucentRenderPassDescriptor()};
         rhi::ShaderResourceBindings* layoutSrb = d->srbFor(gfx.rhi(), slot, baseRange);
         rhi::GraphicsPipeline* pipeline = layoutSrb ? d->pipelineFor(gfx, key, layoutSrb) : nullptr;
         if (!pipeline)

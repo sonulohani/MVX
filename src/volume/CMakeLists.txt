@@ -19,3 +19,15 @@ mvx_add_shaders(mvx_volume ID streamed_volume_oit
     DEFINES MVX_OIT=1
     OUTPUT streamed_volume_oit.frag
     FILES streamed_volume.frag)
+
+# ... and for the A-buffer (appends to the per-pixel fragment lists, cut at the translucent surfaces).
+mvx_add_shaders(mvx_volume ID volume_abuffer
+    BASE "${_sh}"
+    DEFINES MVX_ABUFFER=1
+    OUTPUT volume_abuffer.frag
+    FILES volume.frag)
+mvx_add_shaders(mvx_volume ID streamed_volume_abuffer
+    BASE "${_sh}"
+    DEFINES MVX_ABUFFER=1
+    OUTPUT streamed_volume_abuffer.frag
+    FILES streamed_volume.frag)

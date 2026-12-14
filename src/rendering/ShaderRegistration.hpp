@@ -9,6 +9,7 @@
 #include <mvx/detail/shaders_rendering.hpp>
 #include <mvx/detail/shaders_rendering_oit.hpp>
 #include <mvx/detail/shaders_rendering_peel.hpp>
+#include <mvx/detail/shaders_rendering_abuffer.hpp>
 
 namespace mvx {
 
@@ -18,6 +19,7 @@ inline void registerRenderingShaders()
     detail::registerShaders_rendering();
     detail::registerShaders_rendering_oit();
     detail::registerShaders_rendering_peel();
+    detail::registerShaders_rendering_abuffer();
 }
 
 } // namespace mvx

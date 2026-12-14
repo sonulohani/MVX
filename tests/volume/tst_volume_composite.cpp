@@ -76,12 +76,13 @@ struct Rig {
     int size = 128;
 };
 
-bool setupRig(Rig& rig, TransparencyMode mode, int samples = 1, bool allModesGraph = false)
+bool setupRig(Rig& rig, TransparencyMode mode, int samples = 1, bool allModesGraph = false, int aBufferNodes = 8)
 {
     EngineConfig cfg;
     cfg.graphics = test::testGraphicsConfig();
     cfg.rendering.transparency = mode;
     cfg.rendering.depthPeelLayers = 4;
+    cfg.rendering.aBufferNodesPerPixel = aBufferNodes;
     EngineBuilder builder;
     builder.setConfig(cfg).setLogger(test::testLog().logger());
     builder.addExtractor<VolumeComponent, VolumeItem>(volumeExtractor());
@@ -208,10 +209,7 @@ bool changedExactly(const std::vector<bool>& changed, int width, int height, dou
     return true;
 }
 
-const char* modeName(TransparencyMode m)
-{
-    return m == TransparencyMode::Sorted ? "Sorted" : m == TransparencyMode::WeightedBlended ? "WeightedBlended" : "DepthPeeling";
-}
+const char* modeName(TransparencyMode m) { return toString(m); }
 
 } // namespace
 
@@ -226,6 +224,15 @@ class TstVolumeComposite : public QObject {
         QTest::newRow("sorted") << TransparencyMode::Sorted;
         QTest::newRow("weighted blended") << TransparencyMode::WeightedBlended;
         QTest::newRow("depth peeling") << TransparencyMode::DepthPeeling;
+        QTest::newRow("a-buffer") << TransparencyMode::ABuffer;
+    }
+
+    /// The modes that order translucent meshes and volume pieces exactly per pixel.
+    static void exactModes()
+    {
+        QTest::addColumn<TransparencyMode>("mode");
+        QTest::newRow("depth peeling") << TransparencyMode::DepthPeeling;
+        QTest::newRow("a-buffer") << TransparencyMode::ABuffer;
     }
 
 private slots:
@@ -332,7 +339,7 @@ private slots:
         QFETCH(TransparencyMode, mode);
         MVX_CONTEXT_OR_SKIP(probe);
         probe.reset();
-        const bool exact = mode == TransparencyMode::DepthPeeling;
+        const bool exact = mode == TransparencyMode::DepthPeeling || mode == TransparencyMode::ABuffer;
         // the slab is a 2 mm thick box seen from the front: one face (the others are culled), 90 mm wide
         struct Case {
             const char* name;
@@ -376,12 +383,14 @@ private slots:
         }
     }
 
-    void translucentSlabsOnBothSidesAndInsideStayOrderedWithDepthPeeling()
+    void translucentSlabsOnBothSidesAndInsideStayOrdered_data() { exactModes(); }
+    void translucentSlabsOnBothSidesAndInsideStayOrdered()
     {
+        QFETCH(TransparencyMode, mode);
         MVX_CONTEXT_OR_SKIP(probe);
         probe.reset();
         Rig rig;
-        QVERIFY(setupRig(rig, TransparencyMode::DepthPeeling));
+        QVERIFY(setupRig(rig, mode));
         addBox(rig, {90, 90, 2}, {0, 0, 40}, {kSlab.r, kSlab.g, kSlab.b, 1}, 0.5f);       // face at z = 41
         addBox(rig, {90, 90, 2}, {0, 0, 3}, {0.9f, 0.9f, 0.1f, 1}, 0.4f);                  // face at z = 4
         addBox(rig, {90, 90, 2}, {0, 0, -40}, {0.9f, 0.1f, 0.9f, 1}, 0.3f);                // face at z = -39
@@ -392,12 +401,14 @@ private slots:
         QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
     }
 
+    void opaqueBoxHidesTheSlabsAndVolumeSamplesBehindIt_data() { exactModes(); }
     void opaqueBoxHidesTheSlabsAndVolumeSamplesBehindIt()
     {
+        QFETCH(TransparencyMode, mode);
         MVX_CONTEXT_OR_SKIP(probe);
         probe.reset();
         Rig rig;
-        QVERIFY(setupRig(rig, TransparencyMode::DepthPeeling));
+        QVERIFY(setupRig(rig, mode));
         addBox(rig, {20, 20, 20}, {0, 0, -10}, kBoxColour);                                 // z -20..0 inside the volume
         addBox(rig, {90, 90, 2}, {0, 0, 3}, {kSlab.r, kSlab.g, kSlab.b, 1}, 0.5f);          // face at z = 4, in front of it
         addBox(rig, {90, 90, 2}, {0, 0, -40}, {0.9f, 0.1f, 0.9f, 1}, 0.5f);                 // behind the box and volume
@@ -407,6 +418,80 @@ private slots:
         // beside the box: volume down to -32, then the magenta slab behind the volume
         COMPARE_PIXEL(at(img, 20, 20),
                       composite({volume(28), translucent(0.5, kSlab), volume(36), translucent(0.5, {0.9, 0.1, 0.9})}), 4);
+    }
+
+    // ---- A-buffer ---------------------------------------------------------------------------------------------------
+    void aBufferIsExactBeyondThePeelLayerLimit()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        Rig rig;
+        QVERIFY(setupRig(rig, TransparencyMode::ABuffer));
+        rig.scene.setVisible(rig.volumeEntity, false);
+        // twelve translucent slabs (more than the 8 layers depth peeling can hold), added in a scrambled order
+        std::vector<Segment> expected;
+        const int order[12] = {5, 0, 11, 3, 8, 1, 10, 6, 2, 9, 4, 7};
+        std::vector<Segment> byDepth(12);
+        for (int k : order) {
+            const Rgb c{0.1 + 0.07 * k, 0.9 - 0.06 * k, 0.2 + 0.05 * (k % 4)};
+            addBox(rig, {90, 90, 2}, {0, 0, 60.0 - 10.0 * k}, {float(c.r), float(c.g), float(c.b), 1}, 0.25f);
+            byDepth[static_cast<std::size_t>(k)] = translucent(0.25, c);   // k = 0 is the nearest
+        }
+        const Image img = render(rig);
+        COMPARE_PIXEL(at(img, 0), composite(byDepth), 3);
+        COMPARE_PIXEL(at(img, 20, -15), composite(byDepth), 3);
+        QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+        QCOMPARE(rig.engine->effectiveTransparency(), TransparencyMode::ABuffer);
+    }
+
+    void aBufferWorksWithMultisampling()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        const bool has4 = test::supportsSamples(probe->rhi(), 4);
+        probe.reset();
+        if (!has4)
+            QSKIP("4x MSAA is not supported by this device");
+        Rig rig;
+        QVERIFY(setupRig(rig, TransparencyMode::ABuffer, 4));
+        addBox(rig, {90, 90, 2}, {0, 0, 40}, {kSlab.r, kSlab.g, kSlab.b, 1}, 0.5f);         // face at z = 41
+        addBox(rig, {90, 90, 2}, {0, 0, 3}, {0.9f, 0.9f, 0.1f, 1}, 0.4f);                    // face at z = 4, inside
+        const Image img = render(rig);
+        QCOMPARE(rig.engine->effectiveTransparency(), TransparencyMode::ABuffer);
+        const auto expected = composite({translucent(0.5, kSlab), volume(28), translucent(0.4, {0.9, 0.9, 0.1}), volume(36)});
+        // also on both diagonals: the faces are two triangles each, their shared edge must not show (no double
+        // counting where two triangles cover parts of one pixel)
+        for (double d : {-20.0, -10.0, -2.5, 0.0, 2.5, 10.0, 20.0}) {
+            COMPARE_PIXEL(at(img, d, d), expected, 4);
+            COMPARE_PIXEL(at(img, d, -d), expected, 4);
+        }
+        QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+    }
+
+    void aBufferReportsAndSurvivesOverflow()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        Rig rig;
+        QVERIFY(setupRig(rig, TransparencyMode::ABuffer, 1, false, 1));   // one node per pixel on average
+        for (int k = 0; k < 3; ++k)
+            addBox(rig, {200, 200, 2}, {0, 0, 50.0 - 10.0 * k}, {0.2f, 0.4f, 0.9f, 1}, 0.3f);
+        for (int i = 0; i < 4; ++i)   // the statistics come back a frame or more later
+            (void)render(rig);
+        const ABufferStats st = rig.engine->aBufferStats();
+        QCOMPARE(st.capacity, std::uint32_t(rig.size * rig.size));
+        QVERIFY2(st.droppedFragments > 0, qPrintable(QString::number(st.fragments)));
+        QVERIFY(st.fragments > st.capacity);
+        QVERIFY(st.overflowFrames > 0);
+        QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+
+        // a larger pool fits everything; switching it at runtime rebuilds the A-buffer
+        rig.engine->setTransparency(TransparencyMode::ABuffer, 4, 16);
+        for (int i = 0; i < 4; ++i)
+            (void)render(rig);
+        const ABufferStats big = rig.engine->aBufferStats();
+        QCOMPARE(big.capacity, std::uint32_t(rig.size * rig.size * 16));
+        QCOMPARE(big.droppedFragments, 0u);
+        QVERIFY(big.fragments > 0);
     }
 
     // ---- (d) the camera inside the volume ---------------------------------------------------------------------------
