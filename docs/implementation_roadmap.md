@@ -12,7 +12,7 @@ work lands.
 | 4 | Qt Quick: `QQuickRhiItem` `SceneWindow`, cameras, `OrbitCameraController`, `MeshView`, borrowed context, host-managed frames | done (optional `MVX_BUILD_QTQUICK`) |
 | 5 | Advanced mesh rendering: lighting variants, wireframe, MSAA resolve, layers, clipping, GPU picking, weighted-blended OIT | done (see [mesh_rendering.md](mesh_rendering.md)) |
 | 6 | Medical: `Imaging`, `Volume` (3D textures, ray marching, transfer functions, window/level), MPR, GPU slicing, landmarks, measurements, LPS/RAS utilities | done (see [medical_imaging_and_volume.md](medical_imaging_and_volume.md)); DICOM/NIfTI loaders and a Qt Quick wrapper are not included; bricked volume streaming is in [volume_streaming.md](volume_streaming.md) |
-| 7 | Depth peeling, synchronized MPR views, line overlays, large-volume downsampling | done (see [depth_peeling_and_mpr_views.md](depth_peeling_and_mpr_views.md)); A-buffer and a Qt Quick volume wrapper are not included |
+| 7 | Depth peeling, synchronized MPR views, line overlays, large-volume downsampling | done (see [depth_peeling_and_mpr_views.md](depth_peeling_and_mpr_views.md)); A-buffer OIT done (see [abuffer_oit.md](abuffer_oit.md)); a Qt Quick volume wrapper is not included |
 | 7b | GPU CSG preview (`MVX::Csg`): cut/paint of a base by up to 15 tools per base, per-pixel fragment storage, Qt Quick `CSGVisualizer` | done (see [gpu_csg.md](gpu_csg.md)); CSG picking and surface coordinates done; no scene-wide OIT |
 | 7c | Visualization primitives (`MVX::Annotation`): point, line, polyline, plane, arrow, text, point cloud, scalar-field heat map, transform gizmo, orientation marker, measurement, crosshair; Qt Quick wrappers; native and Qt examples | done (see [annotations.md](annotations.md)) |
 | 8 | Profiling hooks, budgets and eviction, pipeline cache, pooling, async uploads, benchmarks, packaging, API freeze | planned |
@@ -22,7 +22,7 @@ work lands.
 * `SceneExtractor` extracts incrementally (see ADR-0004): the engine feeds it the scene's change
   set and only changed entities and their subtrees are redone. Whole-scene extractors (CSG) still run
   on every extraction.
-* MSAA and weighted blended OIT are mutually exclusive (OIT falls back to sorted blending on a multisampled target). Picking is mesh-only and not available inside host frames.
+* MSAA and weighted blended OIT (and depth peeling) are mutually exclusive (they fall back to sorted blending on a multisampled target); the A-buffer works with MSAA. Picking is mesh-only and not available inside host frames.
 * Built in: `OpaquePass`, `TransparentPass` (alpha-blended meshes, back to front)
   and `MeshRenderer`. No volume or compute pass is provided yet (the
   graph supports them). Only the view colour/depth attachments can be bound by
