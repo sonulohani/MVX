@@ -809,6 +809,44 @@ private slots:
         MVX_VERIFY_NO_VALIDATION_MESSAGES(ctx);
     }
 
+    void pipelinesTrackTheirSrbAndRenderPassBeforeCreate()
+    {
+        MVX_CONTEXT_OR_SKIP(ctx);
+        rhi::Device* dev = ctx->rhi();
+        auto target = OffscreenTarget::create(*ctx, Size(16, 16));
+        QVERIFY(target.ok());
+        auto srb = adopt(dev->newShaderResourceBindings());
+        QVERIFY(srb->create());
+
+        // The SRB is deleted after being set but before create(): create() fails cleanly, no dangling pointer.
+        auto gp = adopt(dev->newGraphicsPipeline());
+        gp->setShaderResourceBindings(srb.get());
+        gp->setRenderPassDescriptor(target.value()->renderPassDescriptor());
+        srb.reset();
+        QVERIFY(!gp->create());
+
+        auto srb2 = adopt(dev->newShaderResourceBindings());
+        QVERIFY(srb2->create());
+        auto cp = adopt(dev->newComputePipeline());
+        cp->setShaderResourceBindings(srb2.get());
+        srb2.reset();
+        QVERIFY(!cp->create());
+
+        // Re-pointing releases the old link: deleting the previous SRB must not touch the pipeline.
+        auto a = adopt(dev->newShaderResourceBindings());
+        auto b = adopt(dev->newShaderResourceBindings());
+        QVERIFY(a->create() && b->create());
+        auto gp2 = adopt(dev->newGraphicsPipeline());
+        gp2->setShaderResourceBindings(a.get());
+        gp2->setShaderResourceBindings(b.get());
+        a.reset();
+        QCOMPARE(dev->resourceStats().liveResources > 0, true);
+        gp2.reset();   // unlinks from b
+        b.reset();     // must not notify a deleted pipeline
+        dev->finish();
+        MVX_VERIFY_NO_VALIDATION_MESSAGES(ctx);
+    }
+
     void hostedFramesInAnExternallyBeganCommandBuffer()
     {
         MVX_CONTEXT_OR_SKIP(owner);
