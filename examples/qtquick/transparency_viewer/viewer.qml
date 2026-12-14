@@ -134,11 +134,35 @@ Window {
                 }
                 Label { text: controller.peelLayers }
             }
+            RowLayout {
+                enabled: controller.mode === 3
+                Label { text: "Nodes / pixel" }
+                Slider {
+                    Layout.fillWidth: true
+                    from: 1; to: 32; stepSize: 1; value: controller.aBufferNodes
+                    onMoved: controller.aBufferNodes = value
+                }
+                Label { text: controller.aBufferNodes }
+            }
             Label {
                 Layout.fillWidth: true; wrapMode: Text.Wrap; font.pixelSize: 12
                 text: controller.mode === 0 ? "Sorted: each volume or CSG result is one object in the back-to-front order."
                     : controller.mode === 1 ? "Weighted blended: order independent, an approximation."
-                    : "Depth peeling: exact per pixel for the first layers; the volume is composited between the peeled mesh layers."
+                    : controller.mode === 2 ? "Depth peeling: exact per pixel for the first layers; the volume is composited between the peeled mesh layers."
+                    : "A-buffer: every translucent fragment is stored in a per-pixel list and sorted; the volume is cut at the meshes inside it. No layer limit."
+            }
+            Label {
+                Layout.fillWidth: true; wrapMode: Text.Wrap; font.pixelSize: 12
+                visible: controller.mode === 3 && view.aBufferCapacity > 0
+                text: view.aBufferFragments + " / " + view.aBufferCapacity + " fragments ("
+                      + (view.aBufferBytes / 1048576).toFixed(0) + " MiB)"
+                      + (view.aBufferDroppedFragments > 0 || view.aBufferTruncatedPixels > 0
+                         ? "\noverflow: " + view.aBufferDroppedFragments + " dropped, " + view.aBufferTruncatedPixels + " pixels truncated" : "")
+            }
+            Label {
+                Layout.fillWidth: true; wrapMode: Text.Wrap; font.pixelSize: 12; color: "tomato"
+                visible: view.framesRendered > 0 && view.effectiveTransparency !== controller.mode
+                text: "Unavailable here; drawing " + controller.modeNames[view.effectiveTransparency]
             }
             Label { text: "Scene"; font.bold: true }
             CheckBox { text: "Volume"; checked: controller.volumeVisible; onToggled: controller.volumeVisible = checked }

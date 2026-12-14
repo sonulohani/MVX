@@ -8,15 +8,15 @@
 // Qt Quick transparency_viewer):
 //  * a synthetic CT volume (direct volume rendering) shares the scene with translucent meshes, an opaque
 //    cylinder inside it, a translucent CSG solid (sphere cut by a box and painted by another) and a line
-//    box. All of them go through the same transparency mode: Sorted, Weighted blended or Depth peeling;
+//    box. All of them go through the same transparency mode: Sorted, Weighted blended, Depth peeling or A-buffer;
 //  * volume rays end at the opaque cylinder (also from inside the volume: scroll the wheel to enter it) and
-//    with depth peeling the translucent meshes inside the volume interleave with it correctly;
+//    with depth peeling or the A-buffer the translucent meshes inside the volume interleave with it correctly;
 //  * a click picks with Engine::pickPoint: the panel shows the surface type (mesh, CSG base, cut face, paint
 //    interior), the CSG tool, the normal and the exact world point, plus the nearest triangle and vertex of
 //    the mesh (pickSurfaceCoordinates). The nearest of a mesh hit and a CSG hit wins.
-// Usage: mvx_native_transparency_viewer [sorted|wboit|peeling] [layers]
+// Usage: mvx_native_transparency_viewer [sorted|wboit|peeling|abuffer] [layers]
 // Mouse: left drag orbits, right drag pans, wheel zooms, click picks.
-// GLFW-only mode: Tab transparency mode, [ ] peel layers, V volume on/off, +/- mesh opacity, Left/Right moves
+// GLFW-only mode: Tab transparency mode, [ ] peel layers (A-buffer: nodes per pixel), V volume on/off, +/- mesh opacity, Left/Right moves
 // the cutting tool, Up/Down the paint tool, F frames the scene.
 
 #include <algorithm>
@@ -75,21 +75,23 @@ int main(int argc, char** argv)
 {
     NativeApp app({.title = "MVX unified transparency", .width = 1280, .height = 800});
     if (const int rc = app.parseArgs(argc, argv,
-                                     "  [sorted|wboit|peeling] [layers]   start mode (default sorted) and depth peel layers (1..8, default 4)");
+                                     "  [sorted|wboit|peeling|abuffer] [layers]   start mode (default sorted) and depth peel layers (1..8, default 4)");
         rc >= 0)
         return rc;
 
     int mode = 0;
     int layers = 4;
     for (const std::string& a : app.positional()) {
-        if (a == "wboit" || a == "peeling" || a == "sorted")
-            mode = a == "wboit" ? 1 : a == "peeling" ? 2 : 0;
+        if (a == "wboit" || a == "peeling" || a == "sorted" || a == "abuffer")
+            mode = a == "wboit" ? 1 : a == "peeling" ? 2 : a == "abuffer" ? 3 : 0;
         else
             layers = std::clamp(std::atoi(a.c_str()), 1, 8);
     }
-    constexpr std::array<TransparencyMode, 3> kModes{TransparencyMode::Sorted, TransparencyMode::WeightedBlended,
-                                                     TransparencyMode::DepthPeeling};
-    const std::vector<std::string> modeNames{"Sorted", "Weighted blended (approximate)", "Depth peeling (exact)"};
+    constexpr std::array<TransparencyMode, 4> kModes{TransparencyMode::Sorted, TransparencyMode::WeightedBlended,
+                                                     TransparencyMode::DepthPeeling, TransparencyMode::ABuffer};
+    const std::vector<std::string> modeNames{"Sorted", "Weighted blended (approximate)", "Depth peeling (exact)",
+                                             "A-buffer (exact, per-pixel lists)"};
+    int aBufferNodes = 8;
 
     auto meshes = std::make_shared<MeshLibrary>();
     auto volumes = std::make_shared<VolumeLibrary>();
@@ -97,6 +99,7 @@ int main(int argc, char** argv)
     config.rendering.sampleCount = 1;   // weighted blended and depth peeling need a single-sampled target
     config.rendering.transparency = kModes[std::size_t(mode)];
     config.rendering.depthPeelLayers = layers;
+    config.rendering.aBufferNodesPerPixel = aBufferNodes;
     if (!app.init(config, [&](EngineBuilder& b) {
             b.setMeshProvider(meshes);
             b.addSceneExtractor(csgSceneExtractor(meshes));
@@ -218,7 +221,7 @@ int main(int argc, char** argv)
         scene.setLocalTransform(csgCut, Transform::fromTranslation({kCsgCentre.x + cutX, kCsgCentre.y, kCsgCentre.z + 22}));
         scene.setLocalTransform(csgPaint, Transform::fromTranslation({kCsgCentre.x - 14, kCsgCentre.y + paintY, kCsgCentre.z - 6}));
     };
-    auto applyMode = [&] { app.engine().setTransparency(kModes[std::size_t(mode)], layers); };
+    auto applyMode = [&] { app.engine().setTransparency(kModes[std::size_t(mode)], layers, aBufferNodes); };
     write();
     app.frame({0, 0, 40}, 110);
 
@@ -274,10 +277,32 @@ int main(int argc, char** argv)
             if (ui.sliderInt("##layers", layers, 1, 8))
                 applyMode();
             ui.endDisabled();
+            ui.beginDisabled(mode != 3);
+            ui.text("A-buffer nodes per pixel");
+            if (ui.sliderInt("##nodes", aBufferNodes, 1, 32))
+                applyMode();
+            ui.endDisabled();
             ui.textWrapped(mode == 0   ? "Sorted: each volume or CSG result is one object in the back-to-front order."
                            : mode == 1 ? "Weighted blended: order independent, an approximation."
-                                       : "Depth peeling: exact per pixel for the first layers; the volume is "
-                                         "composited between the peeled mesh layers.");
+                           : mode == 2 ? "Depth peeling: exact per pixel for the first layers; the volume is "
+                                         "composited between the peeled mesh layers."
+                                       : "A-buffer: every translucent fragment is stored in a per-pixel list and sorted; "
+                                         "the volume is cut at the meshes inside it. No layer limit.");
+            if (app.engine().effectiveTransparency() != kModes[std::size_t(mode)])
+                ui.textColored(1.0f, 0.5f, 0.3f, std::string("Unavailable here, drawing ") +
+                                                     toString(app.engine().effectiveTransparency()));
+            if (mode == 3) {
+                const ABufferStats st = app.engine().aBufferStats();
+                char b[160];
+                std::snprintf(b, sizeof b, "%u / %u fragments (%.0f MiB)", st.fragments, st.capacity,
+                              double(st.bytes) / (1024.0 * 1024.0));
+                ui.text(b);
+                if (st.droppedFragments || st.truncatedPixels) {
+                    std::snprintf(b, sizeof b, "overflow: %u dropped, %u pixels truncated", st.droppedFragments,
+                                  st.truncatedPixels);
+                    ui.textColored(1.0f, 0.4f, 0.3f, b);
+                }
+            }
         }
         if (ui.collapsingHeader("Scene")) {
             changed |= ui.checkbox("Volume", showVolume);
@@ -309,9 +334,21 @@ int main(int argc, char** argv)
     };
     cb.onKey = [&](int key) {
         switch (key) {
-        case GLFW_KEY_TAB: mode = (mode + 1) % 3; applyMode(); return;
-        case GLFW_KEY_LEFT_BRACKET: layers = std::max(layers - 1, 1); applyMode(); return;
-        case GLFW_KEY_RIGHT_BRACKET: layers = std::min(layers + 1, 8); applyMode(); return;
+        case GLFW_KEY_TAB: mode = (mode + 1) % 4; applyMode(); return;
+        case GLFW_KEY_LEFT_BRACKET:
+            if (mode == 3)
+                aBufferNodes = std::max(aBufferNodes / 2, 1);
+            else
+                layers = std::max(layers - 1, 1);
+            applyMode();
+            return;
+        case GLFW_KEY_RIGHT_BRACKET:
+            if (mode == 3)
+                aBufferNodes = std::min(aBufferNodes * 2, 32);
+            else
+                layers = std::min(layers + 1, 8);
+            applyMode();
+            return;
         case GLFW_KEY_V: showVolume = !showVolume; break;
         case GLFW_KEY_EQUAL: case GLFW_KEY_KP_ADD: meshOpacity = std::min(meshOpacity + 0.1f, 1.0f); break;
         case GLFW_KEY_MINUS: case GLFW_KEY_KP_SUBTRACT: meshOpacity = std::max(meshOpacity - 0.1f, 0.05f); break;

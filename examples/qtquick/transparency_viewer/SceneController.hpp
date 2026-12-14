@@ -22,9 +22,11 @@
 class SceneController : public QObject {
     Q_OBJECT
     Q_PROPERTY(mvx::qtquick::Session* session READ session WRITE setSession NOTIFY sessionChanged)
-    /// 0 sorted, 1 weighted blended, 2 depth peeling.
+    /// 0 sorted, 1 weighted blended, 2 depth peeling, 3 A-buffer (the values of mvx::TransparencyMode).
     Q_PROPERTY(int mode READ mode WRITE setMode NOTIFY settingsChanged)
     Q_PROPERTY(int peelLayers READ peelLayers WRITE setPeelLayers NOTIFY settingsChanged)
+    /// A-buffer pool size: average fragments per pixel (RenderConfig::aBufferNodesPerPixel).
+    Q_PROPERTY(int aBufferNodes READ aBufferNodes WRITE setABufferNodes NOTIFY settingsChanged)
     Q_PROPERTY(bool volumeVisible READ volumeVisible WRITE setVolumeVisible NOTIFY settingsChanged)
     Q_PROPERTY(double volumeOpacity READ volumeOpacity WRITE setVolumeOpacity NOTIFY settingsChanged)
     Q_PROPERTY(QStringList modeNames READ modeNames CONSTANT)
@@ -37,6 +39,8 @@ public:
     void setMode(int mode);
     [[nodiscard]] int peelLayers() const { return m_layers; }
     void setPeelLayers(int layers);
+    [[nodiscard]] int aBufferNodes() const { return m_nodes; }
+    void setABufferNodes(int nodes);
     [[nodiscard]] bool volumeVisible() const { return m_visible; }
     void setVolumeVisible(bool visible);
     [[nodiscard]] double volumeOpacity() const { return m_opacity; }
@@ -56,7 +60,7 @@ private:
     std::shared_ptr<mvx::VolumeLibrary> m_library;
     mvx::VolumeHandle m_handle;
     mvx::Entity m_volume, m_outline;
-    int m_mode = 0, m_layers = 4;
+    int m_mode = 0, m_layers = 4, m_nodes = 8;
     bool m_visible = true;
     double m_opacity = 1.0;
 };

@@ -22,7 +22,7 @@ SceneController::SceneController(QObject* parent) : QObject(parent), m_library(s
 QStringList SceneController::modeNames() const
 {
     return {QStringLiteral("Sorted"), QStringLiteral("Weighted blended (approximate)"),
-            QStringLiteral("Depth peeling (exact)")};
+            QStringLiteral("Depth peeling (exact)"), QStringLiteral("A-buffer (exact, per-pixel lists)")};
 }
 
 void SceneController::setSession(qtquick::Session* session)
@@ -91,10 +91,9 @@ void SceneController::applyConfig()
         return;
     EngineConfig config = m_session->engineConfig();
     config.rendering.sampleCount = 1;   // weighted blended and depth peeling need a single-sampled target
-    config.rendering.transparency = m_mode == 1   ? TransparencyMode::WeightedBlended
-                                    : m_mode == 2 ? TransparencyMode::DepthPeeling
-                                                  : TransparencyMode::Sorted;
+    config.rendering.transparency = static_cast<TransparencyMode>(m_mode);   // the combo box follows the enum
     config.rendering.depthPeelLayers = m_layers;
+    config.rendering.aBufferNodesPerPixel = m_nodes;
     m_session->setEngineConfig(config);   // running views switch with their next frame
     m_session->notifyChanged();
 }
@@ -111,7 +110,7 @@ void SceneController::applyVolume()
 
 void SceneController::setMode(int mode)
 {
-    mode = std::clamp(mode, 0, 2);
+    mode = std::clamp(mode, 0, 3);
     if (mode == m_mode)
         return;
     m_mode = mode;
@@ -125,6 +124,16 @@ void SceneController::setPeelLayers(int layers)
     if (layers == m_layers)
         return;
     m_layers = layers;
+    applyConfig();
+    emit settingsChanged();
+}
+
+void SceneController::setABufferNodes(int nodes)
+{
+    nodes = std::clamp(nodes, 1, 64);
+    if (nodes == m_nodes)
+        return;
+    m_nodes = nodes;
     applyConfig();
     emit settingsChanged();
 }

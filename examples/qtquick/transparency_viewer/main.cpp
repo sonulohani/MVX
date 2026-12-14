@@ -6,10 +6,10 @@
 
 // Unified transparency, mesh-volume compositing and CSG picking in Qt Quick: a synthetic CT volume shares the
 // scene with translucent meshes, an opaque cylinder and a translucent CSG solid. The combo box switches the
-// transparency mode (Sorted, Weighted blended, Depth peeling) while the view runs; a click picks on the GPU and
+// transparency mode (Sorted, Weighted blended, Depth peeling, A-buffer) while the view runs; a click picks on the GPU and
 // the panel shows the surface type, CSG tool, normal and world point. Left drag orbits, right drag pans, the
 // wheel zooms (scroll into the volume: the opaque cylinder still ends the rays).
-// Usage: mvx_example_transparency_viewer [--mode sorted|wboit|peeling] [--grab out.png]
+// Usage: mvx_example_transparency_viewer [--mode sorted|wboit|peeling|abuffer] [--grab out.png]
 //   --grab saves a screenshot and exits.
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
@@ -45,7 +45,10 @@ int main(int argc, char* argv[])
         return 1;
     if (!startMode.isEmpty()) {
         if (auto* controller = engine.rootObjects().constFirst()->findChild<SceneController*>())
-            controller->setMode(startMode == QLatin1String("wboit") ? 1 : startMode == QLatin1String("peeling") ? 2 : 0);
+            controller->setMode(startMode == QLatin1String("wboit")     ? 1
+                                : startMode == QLatin1String("peeling") ? 2
+                                : startMode == QLatin1String("abuffer") ? 3
+                                                                        : 0);
     }
     if (!grabPath.isEmpty()) {
         auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
