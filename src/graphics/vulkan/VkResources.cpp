@@ -45,6 +45,7 @@ void Buffer::destroy()
         return;
     dev(*this).retireBuffer(d->alloc);
     d->alloc = {};
+    dev(*this).notifyReleased(this, false);   // descriptor sets built from the old VkBuffer are stale
 }
 
 bool Buffer::create()
@@ -99,6 +100,7 @@ void Texture::destroy()
     *d = {};
     if (!old.image && !old.view)
         return;
+    dv.notifyReleased(this, false);   // descriptor sets / framebuffers built from the old views are stale
     dv.retire([dvp = &dv, old]() mutable {
         if (old.attachView && old.attachView != old.view)
             vkDestroyImageView(dvp->device, old.attachView, nullptr);
@@ -243,6 +245,7 @@ void Sampler::destroy()
     if (d->sampler) {
         dv.retire([dvp = &dv, s = d->sampler] { vkDestroySampler(dvp->device, s, nullptr); });
         d->sampler = VK_NULL_HANDLE;
+        dv.notifyReleased(this, false);
     }
 }
 
@@ -293,10 +296,31 @@ void ShaderResourceBindings::destroy()
     if (!device())
         return;
     auto& dv = dev(*this);
+    for (const Resource* key : d->deps)
+        dv.removeDependency(key, this);
     if (d->pool) {
         dv.retire([dvp = &dv, p = d->pool] { vkDestroyDescriptorPool(dvp->device, p, nullptr); });
     }
     *d = {};
+}
+
+bool ShaderResourceBindings::isValid() const noexcept { return d->set != VK_NULL_HANDLE && !d->invalidated; }
+
+void ShaderResourceBindings::dependencyReleased(const Resource* key, bool deleted)
+{
+    // The descriptor set still references the old Vulkan objects: it must not be bound again before create().
+    // The pool stays alive (frames in flight may still use the set) and is retired by destroy().
+    d->invalidated = true;
+    d->set = VK_NULL_HANDLE;
+    d->dynamics.clear();
+    d->textures.clear();
+    if (!deleted)
+        return;
+    for (auto& b : m_bindings) {
+        if (static_cast<const Resource*>(b.data.buffer) == key) b.data.buffer = nullptr;
+        if (static_cast<const Resource*>(b.data.texture) == key) b.data.texture = nullptr;
+        if (static_cast<const Resource*>(b.data.sampler) == key) b.data.sampler = nullptr;
+    }
 }
 
 bool ShaderResourceBindings::create()
@@ -304,6 +328,15 @@ bool ShaderResourceBindings::create()
     if (!device())
         return false;
     destroy();
+    if (!createDescriptors()) {
+        destroy();   // never leave a half-written descriptor set behind
+        return false;
+    }
+    return true;
+}
+
+bool ShaderResourceBindings::createDescriptors()
+{
     auto& dv = dev(*this);
 
     d->setLayout = dv.getSetLayout(m_bindings);
@@ -388,6 +421,16 @@ bool ShaderResourceBindings::create()
     std::sort(d->dynamics.begin(), d->dynamics.end(), [](const auto& a, const auto& b) { return a.binding < b.binding; });
     if (!writes.empty())
         vkUpdateDescriptorSets(dv.device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
+    // Track what the set references so deleting/recreating it invalidates the set instead of dangling.
+    for (const auto& bnd : m_bindings) {
+        const Resource* keys[] = {bnd.data.buffer, bnd.data.texture, bnd.data.sampler};
+        for (const Resource* key : keys) {
+            if (!key || std::find(d->deps.begin(), d->deps.end(), key) != d->deps.end())
+                continue;
+            d->deps.push_back(key);
+            dv.addDependency(key, this);
+        }
+    }
     return true;
 }
 
@@ -701,11 +744,24 @@ GraphicsPipeline::GraphicsPipeline(Device* dev) : Resource(dev), d(std::make_uni
 
 GraphicsPipeline::~GraphicsPipeline() { destroy(); }
 
+void GraphicsPipeline::dependencyReleased(const Resource* key, bool deleted)
+{
+    // Only deletion matters: a recreated SRB keeps its address and pipeline layout.
+    if (!deleted)
+        return;
+    if (static_cast<const Resource*>(d->srb) == key)
+        d->srb = nullptr;
+    if (static_cast<const Resource*>(m_srb) == key)
+        m_srb = nullptr;
+}
+
 void GraphicsPipeline::destroy()
 {
     if (!device())
         return;
     auto& dv = dev(*this);
+    if (d->srb)
+        dv.removeDependency(d->srb, this);
     if (d->pipeline)
         dv.retire([dvp = &dv, p = d->pipeline] { vkDestroyPipeline(dvp->device, p, nullptr); });
     *d = {};
@@ -821,6 +877,7 @@ bool GraphicsPipeline::create()
     cleanup();
     d->layout = pi.layout;
     d->srb = m_srb;
+    dv.addDependency(m_srb, this);
     return r == VK_SUCCESS;
 }
 
@@ -828,11 +885,24 @@ ComputePipeline::ComputePipeline(Device* dev) : Resource(dev), d(std::make_uniqu
 
 ComputePipeline::~ComputePipeline() { destroy(); }
 
+void ComputePipeline::dependencyReleased(const Resource* key, bool deleted)
+{
+    // Only deletion matters: a recreated SRB keeps its address and pipeline layout.
+    if (!deleted)
+        return;
+    if (static_cast<const Resource*>(d->srb) == key)
+        d->srb = nullptr;
+    if (static_cast<const Resource*>(m_srb) == key)
+        m_srb = nullptr;
+}
+
 void ComputePipeline::destroy()
 {
     if (!device())
         return;
     auto& dv = dev(*this);
+    if (d->srb)
+        dv.removeDependency(d->srb, this);
     if (d->pipeline)
         dv.retire([dvp = &dv, p = d->pipeline] { vkDestroyPipeline(dvp->device, p, nullptr); });
     *d = {};
@@ -857,6 +927,7 @@ bool ComputePipeline::create()
     vkDestroyShaderModule(dv.device, m, nullptr);
     d->layout = ci.layout;
     d->srb = m_srb;
+    dv.addDependency(m_srb, this);
     return r == VK_SUCCESS;
 }
 

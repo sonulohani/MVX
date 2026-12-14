@@ -89,6 +89,10 @@ public:
     [[nodiscard]] const std::string& name() const noexcept { return m_name; }
     [[nodiscard]] Device* device() const noexcept { return m_device; }
 
+    /// Internal: called by the device when a resource this one registered a dependency on was recreated
+    /// (`deleted == false`) or deleted (`deleted == true`). Implementations must drop every pointer to `key`.
+    virtual void dependencyReleased(const Resource* key, bool deleted) { (void)key; (void)deleted; }
+
 protected:
     explicit Resource(Device* device);
 
@@ -348,6 +352,10 @@ public:
     /// Builds the descriptor set. Call again after changing bindings or recreating a bound resource.
     bool create();
     void destroy() override;
+    /// True while the descriptor set is usable. A buffer/texture/sampler it references being deleted or
+    /// recreated invalidates it (binding it is then skipped with a warning); call create() again to rebuild.
+    [[nodiscard]] bool isValid() const noexcept;
+    void dependencyReleased(const Resource* key, bool deleted) override;
 
     struct Impl;
     [[nodiscard]] Impl* impl() const noexcept { return d.get(); }
@@ -355,6 +363,7 @@ public:
 private:
     friend class Device;
     explicit ShaderResourceBindings(Device* dev);
+    bool createDescriptors();
     std::vector<ShaderResourceBinding> m_bindings;
     std::unique_ptr<Impl> d;
 };
@@ -486,6 +495,7 @@ public:
 
     bool create();
     void destroy() override;
+    void dependencyReleased(const Resource* key, bool deleted) override;
 
     struct Impl;
     [[nodiscard]] Impl* impl() const noexcept { return d.get(); }
@@ -516,6 +526,7 @@ public:
     void setShaderResourceBindings(ShaderResourceBindings* srb) noexcept { m_srb = srb; }
     bool create();
     void destroy() override;
+    void dependencyReleased(const Resource* key, bool deleted) override;
 
     struct Impl;
     [[nodiscard]] Impl* impl() const noexcept { return d.get(); }

@@ -355,8 +355,14 @@ void CommandBuffer::setShaderResources(ShaderResourceBindings* srb, int count, c
         else if (d->inCompute && d->curCompute)
             srb = d->curCompute->impl()->srb;
     }
-    if (!srb || !srb->impl()->set)
+    if (!srb)
         return;
+    if (!srb->impl()->set) {
+        if (srb->impl()->invalidated)
+            d->dev->warn("ShaderResourceBindings '" + srb->name() + "' bound after a buffer, texture or sampler it "
+                         "references was deleted or recreated; the bind is skipped (call create() again)");
+        return;
+    }
     const auto& si = *srb->impl();
     auto dynOffsets = dynamicOffsetsFor(*d->dev, si, count, offsets);
     if (d->inPass) {

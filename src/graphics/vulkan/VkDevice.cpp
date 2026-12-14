@@ -470,6 +470,7 @@ void Device::Impl::destroyAll()
         for (Resource* r : live)
             r->m_device = nullptr;
         resources.clear();
+        dependents.clear();
     }
     batchPool.clear();
     freeBatches.clear();
@@ -521,9 +522,52 @@ Resource::~Resource()
 {
     if (m_device) {
         auto* impl = m_device->impl();
+        // Whoever still points at this resource (descriptor sets, pipelines, the command being recorded) lets go.
+        impl->notifyReleased(this, true);
         std::lock_guard lock(impl->resourcesMutex);
         impl->resources.erase(this);
     }
+}
+
+void Device::Impl::addDependency(const Resource* key, Resource* dependent)
+{
+    std::lock_guard lock(resourcesMutex);
+    dependents.emplace(key, dependent);
+}
+
+void Device::Impl::removeDependency(const Resource* key, Resource* dependent)
+{
+    std::lock_guard lock(resourcesMutex);
+    auto range = dependents.equal_range(key);
+    for (auto it = range.first; it != range.second; ++it) {
+        if (it->second == dependent) {
+            dependents.erase(it);
+            return;
+        }
+    }
+}
+
+void Device::Impl::notifyReleased(const Resource* key, bool deleted)
+{
+    std::vector<Resource*> deps;
+    {
+        std::lock_guard lock(resourcesMutex);
+        if (dependents.empty())
+            deps.clear();
+        else {
+            auto range = dependents.equal_range(key);
+            for (auto it = range.first; it != range.second; ++it)
+                deps.push_back(it->second);
+            if (deleted)
+                dependents.erase(range.first, range.second);
+        }
+    }
+    for (Resource* r : deps)
+        r->dependencyReleased(key, deleted);
+    // Deleting a resource while a frame is being recorded is allowed (the GPU objects are retired); the recording
+    // state must not keep pointing at it. Like all recording, this must not race with another thread recording.
+    if (deleted && cb && inFrame)
+        cb->impl()->forget(key);
 }
 
 // ----------------------------------------------------------------- Device ----

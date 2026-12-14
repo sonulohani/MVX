@@ -15,6 +15,7 @@
 
 #include <vulkan/vulkan.h>
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <functional>
@@ -22,6 +23,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <variant>
 #include <vector>
@@ -88,6 +90,8 @@ struct Sampler::Impl {
 };
 
 struct ShaderResourceBindings::Impl {
+    bool invalidated = false;                           ///< a referenced resource was deleted/recreated since create()
+    std::vector<const Resource*> deps;                  ///< buffers/textures/samplers registered with the device
     VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;   // owned by the device cache
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;   // owned by the device cache
     VkDescriptorPool pool = VK_NULL_HANDLE;
@@ -170,6 +174,17 @@ struct CommandBuffer::Impl {
     DepthStencilClearValue clearDepthStencil;
     std::vector<PassCommand> commands;
     std::vector<Texture*> sampled;
+    /// Forgets recording state that points at a resource that is being deleted.
+    void forget(const Resource* r)
+    {
+        if (static_cast<const Resource*>(rt) == r) rt = nullptr;   // the pass is then skipped at endPass()
+        if (static_cast<const Resource*>(curPipeline) == r) curPipeline = nullptr;
+        if (static_cast<const Resource*>(curSrb) == r) curSrb = nullptr;
+        if (static_cast<const Resource*>(curCompute) == r) curCompute = nullptr;
+        sampled.erase(std::remove_if(sampled.begin(), sampled.end(),
+                                     [r](const Texture* t) { return static_cast<const Resource*>(t) == r; }),
+                      sampled.end());
+    }
     GraphicsPipeline* curPipeline = nullptr;
     ShaderResourceBindings* curSrb = nullptr;
 
@@ -258,6 +273,8 @@ struct Device::Impl {
     // live resources (for orphaning on device destruction)
     std::unordered_set<Resource*> resources;
     mutable std::mutex resourcesMutex;   ///< guards `resources` (resources may be created/deleted on any thread)
+    /// resource -> objects holding raw pointers to it (SRB -> buffers/textures/samplers, pipeline -> SRB)
+    std::unordered_multimap<const Resource*, Resource*> dependents;
     mutable std::mutex retireMutex;      ///< guards every FrameSlot::retired list
     std::vector<std::unique_ptr<ResourceUpdateBatch>> batchPool;
     std::vector<ResourceUpdateBatch*> freeBatches;
@@ -282,6 +299,14 @@ struct Device::Impl {
     void beginFrameCommon(FrameKind kind);
     void releaseAllRetired();
     void destroyAll();
+
+    /// `dependent` keeps a raw pointer to `key`; it is told through Resource::dependencyReleased() when `key`
+    /// is recreated or deleted. Guarded by resourcesMutex.
+    void addDependency(const Resource* key, Resource* dependent);
+    void removeDependency(const Resource* key, Resource* dependent);
+    /// `key` was recreated (deleted == false) or is being deleted (deleted == true).
+    void notifyReleased(const Resource* key, bool deleted);
+    void warn(const std::string& message) const { if (messageCallback) messageCallback(1, message); }
 
     [[nodiscard]] std::uint32_t slotCount() const { return static_cast<std::uint32_t>(slots.size()); }
 };
