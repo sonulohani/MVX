@@ -17,6 +17,12 @@ work lands.
 | 7c | Visualization primitives (`MVX::Annotation`): point, line, polyline, plane, arrow, text, point cloud, scalar-field heat map, transform gizmo, orientation marker, measurement, crosshair; Qt Quick wrappers; native and Qt examples | done (see [annotations.md](annotations.md)) |
 | 8 | Profiling hooks, budgets and eviction, pipeline cache, pooling, async uploads, benchmarks, packaging, API freeze | planned |
 
+## Hardening tracks
+
+| Track | Priority | Status |
+|---|---|---|
+| GPU resource lifetime management | P0 | done (see [resource_management.md](resource_management.md)): thread-safe deferred destruction, retire before the first frame / after teardown, live/retired resource stats and a leak report when a device dies with live resources, and tracking of every raw pointer between RHI objects (SRB to buffers/textures/samplers, pipelines to SRB and render pass, render targets to attachments and render pass, the command being recorded) so deleting or recreating a resource invalidates its dependents instead of dangling. Remaining: deleting a referenced resource must be serialised with recording on the same device; device loss only reports the failed fence wait and does not change how retired objects are freed; hard budget eviction is Phase 8. |
+
 ## Known simplifications done (honest list)
 
 * `SceneExtractor` extracts incrementally (see ADR-0004): the engine feeds it the scene's change
@@ -32,7 +38,7 @@ work lands.
 * Install/export is supported (`MVX_INSTALL=ON`) but requires an installed EnTT;
   a FetchContent copy cannot be exported.
 * Native Vulkan interop and `Picking` (as a module) are designed but not built.
-* Resource budgets are tracked as estimates only.
+* Resource budgets are tracked as estimates only (hard eviction is Phase 8).
 * Static libraries: Qt resources (shaders) are embedded in `MVX::Rendering`;
   static builds require the consumer to link as documented by Qt for static
   resource libraries. Shared libraries are the tested configuration.
