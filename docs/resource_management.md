@@ -57,6 +57,13 @@ stateDiagram-v2
 * Device loss / context invalidation: the engine calls `releaseResources()` on
   caches and renderers, discards graph-owned transients, and re-initializes on
   the new device. CPU assets are untouched.
+* Retirement is thread-safe: `Resource` creation/deletion and the per-frame-slot retire lists are mutex protected, so
+  resources may be deleted from any thread (destroy callbacks run unlocked, on the thread that advances the frame).
+  `retire()` before the first frame or after teardown frees immediately (nothing can be in flight).
+* Leak diagnostics: `rhi::Device::resourceStats()` reports live resources, retired objects still waiting for their
+  frames and pending readbacks. A device destroyed while resources are still alive releases them (they become
+  harmless orphans) and reports the count and first names through the message callback (severity 3).
+  Name resources with `setName()` to make that report useful.
 * Budget: `ResourceConfig::gpuMemoryBudget` is tracked as a *soft estimate*
   (sum of buffer/texture byte sizes created by MVX) and reported through
   diagnostics; hard eviction is Phase 8.

@@ -370,6 +370,48 @@ private slots:
         MVX_VERIFY_NO_VALIDATION_MESSAGES(owner);
     }
 
+    void resourceStatsTrackLiveAndRetiredObjects()
+    {
+        MVX_CONTEXT_OR_SKIP(ctx);
+        rhi::Device* dev = ctx->rhi();
+        const auto base = dev->resourceStats();
+        auto buf = adopt(dev->newBuffer(rhi::Buffer::Immutable, rhi::Buffer::VertexBuffer, 256));
+        QVERIFY(buf->create());
+        QCOMPARE(dev->resourceStats().liveResources, base.liveResources + 1);
+        buf.reset();   // deleteLater: the Vulkan objects are retired, the Resource itself is gone
+        QCOMPARE(dev->resourceStats().liveResources, base.liveResources);
+        QVERIFY(dev->resourceStats().pendingRetired > base.pendingRetired);
+        dev->finish();   // everything retired is freed once the device is idle
+        QCOMPARE(dev->resourceStats().pendingRetired, std::size_t(0));
+        MVX_VERIFY_NO_VALIDATION_MESSAGES(ctx);
+    }
+
+    void resourcesCanBeDeletedConcurrentlyWithCreation()
+    {
+        MVX_CONTEXT_OR_SKIP(ctx);
+        rhi::Device* dev = ctx->rhi();
+        std::vector<rhi::Buffer*> buffers;
+        for (int i = 0; i < 64; ++i) {
+            buffers.push_back(dev->newBuffer(rhi::Buffer::Immutable, rhi::Buffer::VertexBuffer, 256));
+            QVERIFY(buffers.back()->create());
+        }
+        std::thread deleter([&] {
+            for (auto* b : buffers)
+                b->deleteLater();
+        });
+        std::vector<RhiPtr<rhi::Buffer>> more;
+        for (int i = 0; i < 64; ++i) {
+            more.push_back(adopt(dev->newBuffer(rhi::Buffer::Immutable, rhi::Buffer::VertexBuffer, 256)));
+            QVERIFY(more.back()->create());
+        }
+        deleter.join();
+        more.clear();
+        dev->finish();
+        QCOMPARE(dev->resourceStats().liveResources, std::size_t(0));
+        QCOMPARE(dev->resourceStats().pendingRetired, std::size_t(0));
+        MVX_VERIFY_NO_VALIDATION_MESSAGES(ctx);
+    }
+
     void adoptedContextRendersOffscreenWithAQueue()
     {
         MVX_CONTEXT_OR_SKIP(owner);
