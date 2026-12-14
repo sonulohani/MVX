@@ -402,6 +402,15 @@ public:
     void setDepthTexture(Texture* t) noexcept { m_depth = t; }
     [[nodiscard]] const std::vector<ColorAttachment>& colorAttachments() const noexcept { return m_colors; }
     [[nodiscard]] Texture* depthTexture() const noexcept { return m_depth; }
+    /// Drops every attachment that is the resource `r` (used when a texture is deleted).
+    void forgetTexture(const Resource* r) noexcept
+    {
+        for (auto& c : m_colors) {
+            if (static_cast<const Resource*>(c.texture) == r) c.texture = nullptr;
+            if (static_cast<const Resource*>(c.resolveTexture) == r) c.resolveTexture = nullptr;
+        }
+        if (static_cast<const Resource*>(m_depth) == r) m_depth = nullptr;
+    }
 
 private:
     std::vector<ColorAttachment> m_colors;
@@ -431,6 +440,9 @@ public:
 
     bool create();
     void destroy() override;
+    /// An attachment texture or the render pass was deleted/recreated: the framebuffer is released and the target
+    /// is skipped by passes until create() succeeds again.
+    void dependencyReleased(const Resource* key, bool deleted) override;
 
     struct Impl;
     [[nodiscard]] Impl* impl() const noexcept { return d.get(); }

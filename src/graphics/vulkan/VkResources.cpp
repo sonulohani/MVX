@@ -445,9 +445,11 @@ void RenderPassDescriptor::destroy()
     if (!device())
         return;
     auto& dv = dev(*this);
-    if (d->renderPass)
+    if (d->renderPass) {
         dv.retire([dvp = &dv, rp = d->renderPass] { vkDestroyRenderPass(dvp->device, rp, nullptr); });
-    d->renderPass = VK_NULL_HANDLE;
+        d->renderPass = VK_NULL_HANDLE;
+        dv.notifyReleased(this, false);   // framebuffers built against the old render pass are stale
+    }
 }
 
 // -------------------------------------------------------- TextureRenderTarget --
@@ -472,9 +474,30 @@ void TextureRenderTarget::destroy()
     if (!device())
         return;
     auto& dv = dev(*this);
+    for (const Resource* key : d->deps)
+        dv.removeDependency(key, this);
     if (d->framebuffer)
         dv.retire([dvp = &dv, fb = d->framebuffer] { vkDestroyFramebuffer(dvp->device, fb, nullptr); });
     *d = {};
+}
+
+void TextureRenderTarget::dependencyReleased(const Resource* key, bool deleted)
+{
+    // The framebuffer references image views / a render pass that are going away: retire it now (frames in flight
+    // keep it alive) so passes skip this target instead of touching freed attachments. The dependency links stay:
+    // a recreate is followed by the deletion notice for the same resource, and create() relinks.
+    auto& dv = dev(*this);
+    if (d->framebuffer)
+        dv.retire([dvp = &dv, fb = d->framebuffer] { vkDestroyFramebuffer(dvp->device, fb, nullptr); });
+    d->framebuffer = VK_NULL_HANDLE;
+    d->colorTextures.clear();
+    d->resolveTextures.clear();
+    d->depthTexture = nullptr;
+    if (!deleted)
+        return;
+    if (static_cast<const Resource*>(m_rp) == key)
+        m_rp = nullptr;
+    m_desc.forgetTexture(key);
 }
 
 RenderPassDescriptor* TextureRenderTarget::newCompatibleRenderPassDescriptor()
@@ -631,7 +654,25 @@ bool TextureRenderTarget::create()
     fi.height = static_cast<std::uint32_t>(m_size.height());
     fi.layers = 1;
     d->attachmentCount = fi.attachmentCount;
-    return vkCreateFramebuffer(dv.device, &fi, nullptr, &d->framebuffer) == VK_SUCCESS;
+    if (vkCreateFramebuffer(dv.device, &fi, nullptr, &d->framebuffer) != VK_SUCCESS) {
+        d->colorTextures.clear();
+        d->resolveTextures.clear();
+        d->depthTexture = nullptr;
+        return false;
+    }
+    // Deleting/recreating an attachment or the render pass must not leave this target pointing at it.
+    std::vector<const Resource*> keys(d->colorTextures.begin(), d->colorTextures.end());
+    keys.insert(keys.end(), d->resolveTextures.begin(), d->resolveTextures.end());
+    if (d->depthTexture)
+        keys.push_back(d->depthTexture);
+    keys.push_back(m_rp);
+    for (const Resource* key : keys) {
+        if (std::find(d->deps.begin(), d->deps.end(), key) != d->deps.end())
+            continue;
+        d->deps.push_back(key);
+        dv.addDependency(key, this);
+    }
+    return true;
 }
 
 // -------------------------------------------------------------- pipelines ----
@@ -753,6 +794,10 @@ void GraphicsPipeline::dependencyReleased(const Resource* key, bool deleted)
         d->srb = nullptr;
     if (static_cast<const Resource*>(m_srb) == key)
         m_srb = nullptr;
+    if (static_cast<const Resource*>(m_rp) == key)
+        m_rp = nullptr;
+    if (d->rp == key)
+        d->rp = nullptr;
 }
 
 void GraphicsPipeline::destroy()
@@ -762,6 +807,8 @@ void GraphicsPipeline::destroy()
     auto& dv = dev(*this);
     if (d->srb)
         dv.removeDependency(d->srb, this);
+    if (d->rp)
+        dv.removeDependency(d->rp, this);
     if (d->pipeline)
         dv.retire([dvp = &dv, p = d->pipeline] { vkDestroyPipeline(dvp->device, p, nullptr); });
     *d = {};
@@ -878,6 +925,8 @@ bool GraphicsPipeline::create()
     d->layout = pi.layout;
     d->srb = m_srb;
     dv.addDependency(m_srb, this);
+    d->rp = m_rp;
+    dv.addDependency(m_rp, this);
     return r == VK_SUCCESS;
 }
 

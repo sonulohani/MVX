@@ -115,6 +115,7 @@ struct RenderPassDescriptor::Impl {
 };
 
 struct TextureRenderTarget::Impl {
+    std::vector<const Resource*> deps;      ///< attachment textures and render pass registered with the device
     VkFramebuffer framebuffer = VK_NULL_HANDLE;
     std::uint32_t attachmentCount = 0;
     std::uint32_t colorCount = 0;
@@ -125,6 +126,7 @@ struct TextureRenderTarget::Impl {
 };
 
 struct GraphicsPipeline::Impl {
+    const Resource* rp = nullptr;           ///< render pass registered as a dependency (pointer is not dereferenced)
     VkPipeline pipeline = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     ShaderResourceBindings* srb = nullptr;
