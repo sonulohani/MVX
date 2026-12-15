@@ -621,6 +621,8 @@ public:
     /// Dynamic buffers only. `data` is copied now and written for the current frame slot.
     void updateDynamicBuffer(Buffer* buf, std::uint32_t offset, std::uint32_t size, const void* data);
     void uploadTexture(Texture* tex, const TextureUploadDescription& desc);
+    /// Like the copying overload, but takes over the pixel data (no second copy of a large upload).
+    void uploadTexture(Texture* tex, TextureUploadDescription&& desc);
     /// `result` must stay alive until result->completed runs.
     void readBackTexture(const ReadbackDescription& desc, ReadbackResult* result);
     void readBackBuffer(Buffer* buf, std::uint32_t offset, std::uint32_t size, ReadbackResult* result);

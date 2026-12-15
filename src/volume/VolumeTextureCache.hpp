@@ -196,8 +196,8 @@ private:
             }
             entries.emplace_back(z, 0, rhi::TextureSubresourceUploadDescription(std::move(slice)));
         }
-        desc.setEntries(entries.cbegin(), entries.cend());
-        up->uploadTexture(tex.get(), desc);
+        desc.setEntries(std::move(entries));
+        up->uploadTexture(tex.get(), std::move(desc));
 
         auto gv = std::make_shared<SharedGpuVolume>();
         gv->hub = gfx.sharedResources();

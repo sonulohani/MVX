@@ -90,6 +90,12 @@ void ResourceUpdateBatch::uploadTexture(Texture* tex, const TextureUploadDescrip
         d->textureUploads.push_back({tex, desc});
 }
 
+void ResourceUpdateBatch::uploadTexture(Texture* tex, TextureUploadDescription&& desc)
+{
+    if (tex && !desc.entries().empty())
+        d->textureUploads.push_back({tex, std::move(desc)});
+}
+
 void ResourceUpdateBatch::readBackTexture(const ReadbackDescription& desc, ReadbackResult* result)
 {
     if (desc.texture && result)
