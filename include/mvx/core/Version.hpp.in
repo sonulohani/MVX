@@ -7,6 +7,8 @@
 #pragma once
 #include <string_view>
 
+#include <mvx/core/Export.hpp>
+
 #define MVX_VERSION_MAJOR @PROJECT_VERSION_MAJOR@
 #define MVX_VERSION_MINOR @PROJECT_VERSION_MINOR@
 #define MVX_VERSION_PATCH @PROJECT_VERSION_PATCH@
@@ -21,5 +23,18 @@ struct Version {
 
 /// Version of the MVX headers this translation unit was compiled against.
 inline constexpr Version headerVersion{MVX_VERSION_MAJOR, MVX_VERSION_MINOR, MVX_VERSION_PATCH};
+
+/// Version of the MVX libraries actually loaded (they may differ from the headers when an application is
+/// built against one installation and run against another).
+[[nodiscard]] MVX_CORE_EXPORT Version runtimeVersion() noexcept;
+
+/// True when the loaded libraries are compatible with the headers this translation unit was compiled against:
+/// the same major and minor version (the API is additive within a minor series; see docs/api_stability.md).
+/// Applications can call this once at startup to fail with a clear message instead of an obscure crash.
+[[nodiscard]] inline bool runtimeMatchesHeaders() noexcept
+{
+    const Version rt = runtimeVersion();
+    return rt.major == headerVersion.major && rt.minor == headerVersion.minor;
+}
 
 } // namespace mvx

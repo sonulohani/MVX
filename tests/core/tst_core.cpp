@@ -103,6 +103,11 @@ private slots:
     void version()
     {
         QVERIFY(headerVersion.major >= 0);
+        const Version rt = runtimeVersion();
+        QCOMPARE(rt.major, headerVersion.major);   // tests are built with the libraries they load
+        QCOMPARE(rt.minor, headerVersion.minor);
+        QCOMPARE(rt.patch, headerVersion.patch);
+        QVERIFY(runtimeMatchesHeaders());
     }
 };
 

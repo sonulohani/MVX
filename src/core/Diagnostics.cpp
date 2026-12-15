@@ -6,10 +6,13 @@
 
 #include <mvx/core/Logger.hpp>
 #include <mvx/core/Result.hpp>
+#include <mvx/core/Version.hpp>
 
 #include <cstdio>
 
 namespace mvx {
+
+Version runtimeVersion() noexcept { return {MVX_VERSION_MAJOR, MVX_VERSION_MINOR, MVX_VERSION_PATCH}; }
 
 const char* toString(ErrorCode code) noexcept
 {
