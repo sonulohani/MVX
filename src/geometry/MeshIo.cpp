@@ -5,6 +5,7 @@
 // See the LICENSE file in the project root for the full license text.
 
 #include <mvx/geometry/MeshIo.hpp>
+#include <mvx/core/Profiler.hpp>
 
 #include <cmath>
 #include <cstdint>
@@ -117,6 +118,7 @@ struct PosHash {
 
 Result<TriangleMesh> loadStl(const std::string& path)
 {
+    MVX_PROFILE_ZONE("mesh.loadStl");
     std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
     if (!file)
         return makeError(ErrorCode::InvalidArgument, "cannot open STL file: " + path);
@@ -139,6 +141,7 @@ Result<TriangleMesh> loadStl(const std::string& path)
 
 TriangleMesh weldVertices(const TriangleMesh& mesh)
 {
+    MVX_PROFILE_ZONE("mesh.weldVertices");
     TriangleMesh out;
     std::unordered_map<PosKey, std::uint32_t, PosHash> seen;
     seen.reserve(mesh.positions.size());
@@ -158,6 +161,7 @@ TriangleMesh weldVertices(const TriangleMesh& mesh)
 
 TriangleMesh withNormals(const TriangleMesh& input, NormalMode mode, double creaseAngleDegrees)
 {
+    MVX_PROFILE_ZONE("mesh.withNormals");
     TriangleMesh welded = weldVertices(input);
     if (mode == NormalMode::Vertex) {
         welded.computeNormals();

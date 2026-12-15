@@ -10,6 +10,7 @@
 
 #include <mvx/core/Handle.hpp>
 #include <mvx/core/Logger.hpp>
+#include <mvx/core/Profiler.hpp>
 #include <mvx/core/Result.hpp>
 #include <mvx/core/Units.hpp>
 #include <mvx/core/Version.hpp>
@@ -76,6 +77,29 @@ private slots:
         using namespace mvx::literals;
         QCOMPARE(1024_MiB, 1_GiB);
     }
+    void profilerIsOffByDefaultAndAggregatesWhenOn()
+    {
+        Profiler::setEnabled(false);
+        Profiler::reset();
+        { MVX_PROFILE_ZONE("off"); }
+        QVERIFY(Profiler::snapshot().empty());
+
+        Profiler::setEnabled(true);
+        for (int i = 0; i < 3; ++i) {
+            MVX_PROFILE_ZONE("on");
+        }
+        Profiler::record("slow", std::chrono::milliseconds(5));
+        const auto zones = Profiler::snapshot();
+        Profiler::setEnabled(false);
+        QCOMPARE(zones.size(), std::size_t(2));
+        QCOMPARE(zones[0].name, std::string("slow"));   // sorted by total time
+        QCOMPARE(zones[1].count, std::uint64_t(3));
+        QVERIFY(zones[0].totalMs >= 5.0 && zones[0].maxMs >= 5.0);
+        QVERIFY(QString::fromStdString(Profiler::report()).contains("slow"));
+        Profiler::reset();
+        QVERIFY(Profiler::snapshot().empty());
+    }
+
     void version()
     {
         QVERIFY(headerVersion.major >= 0);

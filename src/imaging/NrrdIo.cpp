@@ -5,6 +5,7 @@
 // See the LICENSE file in the project root for the full license text.
 
 #include <mvx/imaging/NrrdIo.hpp>
+#include <mvx/core/Profiler.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -605,6 +606,7 @@ Result<std::shared_ptr<const ImageVolume>> readNrrd(std::span<const std::byte> f
 
 Result<std::shared_ptr<const ImageVolume>> loadNrrd(const std::string& utf8Path)
 {
+    MVX_PROFILE_ZONE("volume.loadNrrd");
     auto bytes = readWholeFile(utf8Path);
     if (!bytes)
         return bytes.error();

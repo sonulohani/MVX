@@ -16,6 +16,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include <mvx/core/Profiler.hpp>
 #include <mvx/graphics/GraphicsContext.hpp>
 #include <mvx/graphics/GpuResources.hpp>
 #include <mvx/imaging/VolumeLibrary.hpp>
@@ -137,6 +138,7 @@ private:
                                             const std::shared_ptr<const ImageVolume>& source, std::uint64_t revision,
                                             int maxDimension, std::int64_t maxBytes, rhi::ResourceUpdateBatch* up)
     {
+        MVX_PROFILE_ZONE("volume.gpuUpload");
         rhi::Device* rhi = gfx.rhi();
         const rhi::Texture::Format fmt = textureFormat(source->type());
         if (!rhi->isTextureFormatSupported(fmt)) {

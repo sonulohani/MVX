@@ -5,6 +5,7 @@
 // See the LICENSE file in the project root for the full license text.
 
 #include <mvx/rendering/GpuMeshCache.hpp>
+#include <mvx/core/Profiler.hpp>
 
 #include <algorithm>
 #include <cstring>
@@ -94,6 +95,7 @@ const GpuMesh* GpuMeshCache::acquire(MeshHandle handle, rhi::ResourceUpdateBatch
         return &it->second;
     }
 
+    MVX_PROFILE_ZONE("mesh.gpuUpload");
     const auto cpu = m_provider->mesh(handle);
     if (!cpu || cpu->positions.empty() || cpu->indices.empty())
         return nullptr;

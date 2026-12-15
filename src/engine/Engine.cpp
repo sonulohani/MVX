@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <mvx/engine/Engine.hpp>
+#include <mvx/core/Profiler.hpp>
 
 #include <chrono>
 
@@ -238,6 +239,7 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
     const std::uint64_t frameIndex = m_frameIndex++;
     const FrameInfo frame{frameIndex, options.timeSeconds, options.viewIndex};
 
+    MVX_PROFILE_ZONE("frame.total");
     m_renderScene.apply(snapshot);
     m_meshCache->beginFrame(frameIndex);
     m_queues.clear();
@@ -252,11 +254,14 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
     prep.setOpaqueDepth(m_opaqueDepth.get(), target.size, target.depth);
     if (aBuffer)
         aBuffer->beginFrame(updates);   // resets the node counter before anything appends
-    for (std::uint32_t index : m_renderers.drawOrder()) {
-        prep.setCurrentRenderer(index);
-        m_renderers.at(index)->prepare(m_renderScene, prep);
+    {
+        MVX_PROFILE_ZONE("frame.prepare");
+        for (std::uint32_t index : m_renderers.drawOrder()) {
+            prep.setCurrentRenderer(index);
+            m_renderers.at(index)->prepare(m_renderScene, prep);
+        }
+        m_queues.sortAll();
     }
-    m_queues.sortAll();
     cb->resourceUpdate(updates);
 
     RenderPassContext passContext(*m_graphics, cb, view, target, m_renderers, m_queues, m_renderScene, frame, stats,
@@ -266,7 +271,10 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
     passContext.setABuffer(aBuffer);
     passContext.setOpaqueDepth(m_opaqueDepth.get());
     passContext.setTransparencyMode(mode);
-    executeRenderGraph(*m_compiled, passContext);
+    {
+        MVX_PROFILE_ZONE("frame.record");
+        executeRenderGraph(*m_compiled, passContext);
+    }
     for (std::uint32_t index : m_renderers.drawOrder())
         m_renderers.at(index)->finishFrame(cb);
     if (aBuffer && (!m_queues.queue(categories::ABufferSurface).empty() || !m_queues.queue(categories::ABufferRanged).empty()))
