@@ -265,6 +265,30 @@ private:
         return compressed(literal, distance);
     }
 
+    /// Appends `len` bytes starting `dist` bytes back. The fast paths avoid the per-byte ring masking when neither
+    /// range crosses the end of the ring (the ring is larger than dist + len, so the two ranges never alias
+    /// unless dist < len, which is the run-length case handled byte by byte).
+    void copyMatch(unsigned len, unsigned dist)
+    {
+        const std::size_t dst = static_cast<std::size_t>(m_pos & (kRing - 1));
+        const std::size_t src = static_cast<std::size_t>((m_pos - dist) & (kRing - 1));
+        std::uint8_t* ring = m_ring.data();
+        if (dst + len <= kRing && src + len <= kRing) {
+            if (dist >= len) {
+                std::memcpy(ring + dst, ring + src, len);
+            } else if (dist == 1) {
+                std::memset(ring + dst, ring[src], len);
+            } else {
+                for (unsigned k = 0; k < len; ++k)
+                    ring[dst + k] = ring[src + k];
+            }
+        } else {
+            for (unsigned k = 0; k < len; ++k)
+                ring[(dst + k) & (kRing - 1)] = ring[(src + k) & (kRing - 1)];
+        }
+        m_pos += len;
+    }
+
     std::string compressed(const Huffman& literal, const Huffman& distance)
     {
         for (;;) {
@@ -288,9 +312,7 @@ private:
                 const unsigned dist = kDistBase[static_cast<std::size_t>(ds)] + getBits(kDistExtra[static_cast<std::size_t>(ds)]);
                 if (dist > m_pos)
                     return "match reaches before the start of the data";
-                for (unsigned k = 0; k < len; ++k, ++m_pos)
-                    m_ring[static_cast<std::size_t>(m_pos & (kRing - 1))] =
-                        m_ring[static_cast<std::size_t>((m_pos - dist) & (kRing - 1))];
+                copyMatch(len, dist);
             }
             if (truncated())
                 return "unexpected end of compressed data";
@@ -310,19 +332,43 @@ private:
     int m_padBytes = 0; ///< virtual zero bytes appended after the end of the input
 };
 
-const std::array<std::uint32_t, 256>& crcTable()
+/// CRC-32 (IEEE) lookup tables for slicing-by-8: table[0] is the classic byte table, table[k][b] is the CRC
+/// of byte b followed by k zero bytes.
+const std::array<std::array<std::uint32_t, 256>, 8>& crcTables()
 {
-    static const auto table = [] {
-        std::array<std::uint32_t, 256> t{};
+    static const auto tables = [] {
+        std::array<std::array<std::uint32_t, 256>, 8> t{};
         for (std::uint32_t n = 0; n < 256; ++n) {
             std::uint32_t c = n;
             for (int k = 0; k < 8; ++k)
                 c = (c & 1u) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            t[n] = c;
+            t[0][n] = c;
         }
+        for (std::size_t k = 1; k < 8; ++k)
+            for (std::size_t n = 0; n < 256; ++n)
+                t[k][n] = (t[k - 1][n] >> 8) ^ t[0][t[k - 1][n] & 0xFFu];
         return t;
     }();
-    return table;
+    return tables;
+}
+
+/// Advances the running (pre-inverted) CRC over `n` bytes, eight at a time.
+std::uint32_t crcUpdate(const std::array<std::array<std::uint32_t, 256>, 8>& t, std::uint32_t crc, const std::uint8_t* p,
+                        std::size_t n)
+{
+    for (; n >= 8; n -= 8, p += 8) {
+        // Byte-composed little-endian loads: compilers fold them into one load on little-endian targets.
+        std::uint32_t lo = static_cast<std::uint32_t>(p[0]) | static_cast<std::uint32_t>(p[1]) << 8 |
+                           static_cast<std::uint32_t>(p[2]) << 16 | static_cast<std::uint32_t>(p[3]) << 24;
+        const std::uint32_t hi = static_cast<std::uint32_t>(p[4]) | static_cast<std::uint32_t>(p[5]) << 8 |
+                                 static_cast<std::uint32_t>(p[6]) << 16 | static_cast<std::uint32_t>(p[7]) << 24;
+        lo ^= crc;
+        crc = t[7][lo & 0xFFu] ^ t[6][(lo >> 8) & 0xFFu] ^ t[5][(lo >> 16) & 0xFFu] ^ t[4][lo >> 24] ^ t[3][hi & 0xFFu] ^
+              t[2][(hi >> 8) & 0xFFu] ^ t[1][(hi >> 16) & 0xFFu] ^ t[0][hi >> 24];
+    }
+    for (; n > 0; --n, ++p)
+        crc = t[0][(crc ^ *p) & 0xFFu] ^ (crc >> 8);
+    return crc;
 }
 
 } // namespace
@@ -356,10 +402,9 @@ std::string gunzip(const std::uint8_t* data, std::size_t size, const InflateSink
 
     std::uint32_t crc = 0xFFFFFFFFu;
     std::uint64_t total = 0;
-    const auto& table = crcTable();
+    const auto& table = crcTables();
     const InflateSink counting = [&](const std::uint8_t* p, std::size_t n) {
-        for (std::size_t i = 0; i < n; ++i)
-            crc = table[(crc ^ p[i]) & 0xFFu] ^ (crc >> 8);
+        crc = crcUpdate(table, crc, p, n);
         total += n;
         return sink(p, n);
     };

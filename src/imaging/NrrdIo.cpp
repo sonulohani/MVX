@@ -558,6 +558,7 @@ Result<std::shared_ptr<const ImageVolume>> decode(std::span<const std::byte> fil
         if (byteSkip != 0)
             return fail("'byte skip' with gzip encoding is not supported");
         bool overflow = false;
+        MVX_PROFILE_ZONE("volume.gunzip");
         const std::string err = detail::gunzip(data.data(), data.size(), [&](const std::uint8_t* p, std::size_t n) {
             if (!sink.feed(p, n)) {
                 overflow = true;
@@ -593,6 +594,7 @@ Result<std::shared_ptr<const ImageVolume>> decode(std::span<const std::byte> fil
             return fail("text data has fewer values than the header announces");
     }
 
+    MVX_PROFILE_ZONE("volume.finish");
     auto out = sink.finish(isText);
     return ImageVolume::createRaw(g, out.type, std::move(out.bytes));
 }
@@ -607,7 +609,11 @@ Result<std::shared_ptr<const ImageVolume>> readNrrd(std::span<const std::byte> f
 Result<std::shared_ptr<const ImageVolume>> loadNrrd(const std::string& utf8Path)
 {
     MVX_PROFILE_ZONE("volume.loadNrrd");
-    auto bytes = readWholeFile(utf8Path);
+    Result<Bytes> bytes = Bytes{};
+    {
+        MVX_PROFILE_ZONE("volume.readFile");
+        bytes = readWholeFile(utf8Path);
+    }
     if (!bytes)
         return bytes.error();
     const std::filesystem::path parent = fromUtf8(utf8Path).parent_path();
