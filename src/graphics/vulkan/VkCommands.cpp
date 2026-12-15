@@ -5,6 +5,7 @@
 // See the LICENSE file in the project root for the full license text.
 
 #include "VkInternal.hpp"
+#include <mvx/core/Profiler.hpp>
 
 #include <algorithm>
 
@@ -202,8 +203,15 @@ void executeBatch(Device::Impl& dv, VkCommandBuffer cmd, ResourceUpdateBatch* ba
     }
 
     if (stagingSize > 0) {
-        BufferAlloc staging;
-        if (dv.createBuffer(stagingSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true, staging)) {
+        Device::Impl::StagingBuffer pooled;
+        bool stagingOk;
+        {
+            MVX_PROFILE_ZONE("gpu.stagingAlloc");
+            stagingOk = dv.acquireStaging(stagingSize, pooled);
+        }
+        if (stagingOk) {
+            const BufferAlloc& staging = pooled.alloc;
+            MVX_PROFILE_ZONE("gpu.stagingFill");
             auto* mem = static_cast<std::uint8_t*>(staging.mem.mapped);
             for (const auto& c : bufCopies)
                 std::memcpy(mem + c.src, c.data, c.size);
@@ -227,7 +235,7 @@ void executeBatch(Device::Impl& dv, VkCommandBuffer cmd, ResourceUpdateBatch* ba
             for (Texture* t : uploadedTextures)
                 after.transition(*t->impl(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             after.flush(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
-            dv.retireBuffer(staging);
+            dv.retireStaging(pooled);
         }
     }
 

@@ -212,6 +212,47 @@ Result1 benchVolume(const Options& o)
     return res;
 }
 
+/// Streaming-style traffic: a few MiB of static-buffer uploads in every frame (brick streaming does this).
+Result1 benchUpload(const Options& o)
+{
+    Result1 res;
+    res.name = "upload";
+    auto ctx = GraphicsContext::createOwned(makeConfig(o).graphics, Log{});
+    if (!ctx) {
+        std::fprintf(stderr, "graphics: %s\n", ctx.error().message.c_str());
+        std::exit(1);
+    }
+    GraphicsContext& gfx = *ctx.value();
+    constexpr int kChunks = 8;
+    constexpr std::uint32_t kChunkBytes = 512 * 1024;
+    std::vector<RhiPtr<rhi::Buffer>> targets;
+    for (int i = 0; i < kChunks; ++i) {
+        targets.push_back(adopt(gfx.rhi()->newBuffer(rhi::Buffer::Immutable, rhi::Buffer::VertexBuffer, kChunkBytes)));
+        if (!targets.back()->create())
+            std::exit(1);
+    }
+    const std::vector<std::uint8_t> data(kChunkBytes, 0x5a);
+    for (int f = 0; f < o.frames + 1; ++f) {
+        const auto t = Clock::now();
+        auto cb = gfx.beginOffscreenFrame();
+        if (!cb)
+            std::exit(2);
+        rhi::ResourceUpdateBatch* up = gfx.rhi()->nextResourceUpdateBatch();
+        for (auto& b : targets)
+            up->uploadStaticBuffer(b.get(), data.data());
+        cb.value()->resourceUpdate(up);
+        if (!gfx.endOffscreenFrame())
+            std::exit(2);
+        (f == 0 ? res.firstFrameMs : res.loadMs) += 0;
+        if (f == 0)
+            res.firstFrameMs = msSince(t);
+        else
+            res.frames.add(msSince(t));
+    }
+    res.bytes = static_cast<double>(gfx.trackedGpuBytes());
+    return res;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -229,7 +270,7 @@ int main(int argc, char** argv)
             o.validation = true;
         else if (a == "--json")
             o.json = true;
-        else if (a == "mesh" || a == "volume" || a == "all")
+        else if (a == "mesh" || a == "volume" || a == "upload" || a == "all")
             o.scenario = a;
         else {
             std::fprintf(stderr, "usage: mvx_bench [mesh|volume|all] [--frames N] [--reps N] [--validation] [--json] [--pipeline-cache FILE]\n");
@@ -238,10 +279,12 @@ int main(int argc, char** argv)
     }
     Profiler::setEnabled(true);
     for (int rep = 0; rep < o.reps; ++rep) {
-        if (o.scenario != "volume")
+        if (o.scenario == "all" || o.scenario == "mesh")
             print(o, benchMesh(o));
-        if (o.scenario != "mesh")
+        if (o.scenario == "all" || o.scenario == "volume")
             print(o, benchVolume(o));
+        if (o.scenario == "all" || o.scenario == "upload")
+            print(o, benchUpload(o));
     }
     if (!o.json)
         std::printf("\nprofiler zones (all repetitions)\n%s", Profiler::report().c_str());

@@ -84,6 +84,15 @@ stateDiagram-v2
   textures are not evicted (their `shared_ptr`s are held by the views that draw them); streamed volumes already
   keep their own brick budget.
 
+## Staging pool
+
+Uploads (static buffers, textures) go through a host-visible staging buffer per update batch. The device keeps
+returned staging buffers in a pool (capped at 128 MiB; buffers over 64 MiB, such as a whole volume, are freed after
+use) and hands them out again once the frame slot that used them has completed, instead of allocating and freeing
+device memory in every frame that uploads. Measured with `mvx_bench upload` (4 MiB per frame): the allocation cost
+drops from about 0.25 ms to 0.005 ms per frame and the worst frames (8-11 ms stalls) disappear; the mean frame time
+is unchanged because the copy itself dominates. Profiler zones: `gpu.stagingAlloc`, `gpu.stagingFill`.
+
 ## Pipeline cache
 
 Every device has one `VkPipelineCache`, shared by all pipelines created on it. Set

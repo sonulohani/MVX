@@ -329,6 +329,66 @@ void Device::Impl::retire(std::function<void()> fn)
         fn();
 }
 
+bool Device::Impl::acquireStaging(VkDeviceSize size, StagingBuffer& out)
+{
+    constexpr VkDeviceSize kMinStaging = 256 * 1024;
+    VkDeviceSize capacity = std::max(size, kMinStaging);
+    if (capacity <= kMaxPooledStaging) {
+        VkDeviceSize pow2 = kMinStaging;
+        while (pow2 < capacity)
+            pow2 <<= 1;
+        capacity = pow2;
+        std::lock_guard lock(stagingMutex);
+        std::size_t best = stagingPool.size();
+        for (std::size_t i = 0; i < stagingPool.size(); ++i)
+            if (stagingPool[i].capacity >= size && stagingPool[i].capacity <= capacity * 2 &&
+                (best == stagingPool.size() || stagingPool[i].capacity < stagingPool[best].capacity))
+                best = i;
+        if (best != stagingPool.size()) {
+            out = stagingPool[best];
+            stagingPooledBytes -= out.capacity;
+            stagingPool.erase(stagingPool.begin() + static_cast<std::ptrdiff_t>(best));
+            ++stagingReused;
+            return true;
+        }
+    }
+    out = {};
+    if (!createBuffer(capacity, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true, out.alloc))
+        return false;
+    out.capacity = capacity;
+    std::lock_guard lock(stagingMutex);
+    ++stagingCreated;
+    return true;
+}
+
+void Device::Impl::retireStaging(StagingBuffer b)
+{
+    retire([this, b]() mutable {
+        {
+            std::lock_guard lock(stagingMutex);
+            if (stagingPoolOpen && b.capacity <= kMaxPooledStaging && stagingPooledBytes + b.capacity <= kStagingPoolLimit) {
+                stagingPooledBytes += b.capacity;
+                stagingPool.push_back(b);
+                return;
+            }
+        }
+        destroyBufferNow(b.alloc);
+    });
+}
+
+void Device::Impl::clearStagingPool()
+{
+    std::vector<StagingBuffer> pool;
+    {
+        std::lock_guard lock(stagingMutex);
+        stagingPoolOpen = false;
+        pool.swap(stagingPool);
+        stagingPooledBytes = 0;
+    }
+    for (auto& b : pool)
+        destroyBufferNow(b.alloc);
+}
+
 void Device::Impl::retireBuffer(BufferAlloc b)
 {
     if (!b.buffer && !b.mem.memory)
@@ -480,6 +540,7 @@ void Device::Impl::destroyAll()
     freeBatches.clear();
     cb.reset();
     releaseAllRetired();
+    clearStagingPool();   // after the retired lists: they hand their staging buffers back to the pool
     for (auto& s : slots) {
         if (s.pool)
             vkDestroyCommandPool(device, s.pool, nullptr);

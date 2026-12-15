@@ -271,6 +271,25 @@ struct Device::Impl {
     std::map<VkDescriptorSetLayout, VkPipelineLayout> pipelineLayouts;
     VkPipelineCache pipelineCache = VK_NULL_HANDLE;
     std::string pipelineCachePath;               ///< empty: not persisted
+
+    /// Host-visible staging buffers kept for reuse. An upload batch takes one (acquireStaging), the frame slot
+    /// that used it hands it back once the GPU is done with it (retireStaging). Small and medium buffers are
+    /// rounded up to a power of two so they fit later batches; the pool is capped and anything bigger than
+    /// kMaxPooledStaging (a whole volume) is destroyed after use instead.
+    struct StagingBuffer {
+        BufferAlloc alloc;
+        VkDeviceSize capacity = 0;
+    };
+    static constexpr VkDeviceSize kMaxPooledStaging = 64ull << 20;
+    static constexpr VkDeviceSize kStagingPoolLimit = 128ull << 20;
+    std::mutex stagingMutex;
+    std::vector<StagingBuffer> stagingPool;
+    VkDeviceSize stagingPooledBytes = 0;
+    bool stagingPoolOpen = true;                 ///< false once the device is being torn down
+    std::uint64_t stagingCreated = 0, stagingReused = 0;
+    bool acquireStaging(VkDeviceSize size, StagingBuffer& out);
+    void retireStaging(StagingBuffer b);
+    void clearStagingPool();
     std::uint64_t pipelineCacheLoadedBytes = 0;
     bool savePipelineCache();
 
