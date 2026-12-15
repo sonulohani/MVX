@@ -75,9 +75,14 @@ stateDiagram-v2
   SRB / render pass from the moment `setShaderResourceBindings()` / `setRenderPassDescriptor()` is called (not only
   from `create()`), so deleting one before `create()` makes `create()` fail instead of dereferencing it. Deleting
   resources that are referenced this way must be serialised with recording on the same device.
-* Budget: `ResourceConfig::gpuMemoryBudget` is tracked as a *soft estimate*
-  (sum of buffer/texture byte sizes created by MVX) and reported through
-  diagnostics; hard eviction is Phase 8.
+* Budget: `ResourceConfig::gpuMemoryBudget` is compared with the tracked bytes (sum of buffer/texture sizes
+  created by MVX, per device; the engine passes it to `SharedGpuResources::setBudget`). Before an upload that would
+  exceed it, `GpuMeshCache` evicts least-recently-used meshes that the current frame has not handed out (an evicted
+  mesh uploads again when it is next drawn; `budgetEvictionCount()`). Resources that cannot be evicted - meshes in
+  use this frame, volume textures held by renderers, render targets - may still exceed it: the upload goes ahead,
+  `overBudgetUploadCount()` / `SharedGpuResources::overBudgetBytes()` report it and one warning is logged. Volume
+  textures are not evicted (their `shared_ptr`s are held by the views that draw them); streamed volumes already
+  keep their own brick budget.
 
 ## Sharing GPU resources across views (ADR-0014)
 

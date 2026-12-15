@@ -40,7 +40,40 @@ std::uint64_t GpuMeshCache::deferredCount() const noexcept
     return m_deferred;
 }
 
+std::uint64_t GpuMeshCache::budgetEvictionCount() const noexcept
+{
+    std::lock_guard lock(m_mutex);
+    return m_budgetEvictions;
+}
+std::uint64_t GpuMeshCache::overBudgetUploadCount() const noexcept
+{
+    std::lock_guard lock(m_mutex);
+    return m_overBudgetUploads;
+}
+
 GpuMeshCache::~GpuMeshCache() { releaseAll(); }
+
+bool GpuMeshCache::makeRoom(std::uint64_t incoming)
+{
+    const std::uint64_t budget = m_shared->budget();
+    if (budget == 0)
+        return true;
+    while (m_shared->trackedBytes() + incoming > budget) {
+        auto victim = m_meshes.end();
+        for (auto it = m_meshes.begin(); it != m_meshes.end(); ++it) {
+            if (it->second.lastUsedFrame >= m_frame)   // handed out in this frame: its pointer may be in use
+                continue;
+            if (victim == m_meshes.end() || it->second.lastUsedFrame < victim->second.lastUsedFrame)
+                victim = it;
+        }
+        if (victim == m_meshes.end())
+            return false;
+        release(victim->second);
+        m_meshes.erase(victim);
+        ++m_budgetEvictions;
+    }
+    return true;
+}
 
 void GpuMeshCache::release(GpuMesh& mesh)
 {
@@ -117,6 +150,20 @@ const GpuMesh* GpuMeshCache::acquire(MeshHandle handle, rhi::ResourceUpdateBatch
     const auto vbytes = static_cast<std::uint32_t>(vertices.size() * sizeof(float));
     const auto ibytes = static_cast<std::uint32_t>(cpu->indices.size() * sizeof(std::uint32_t));
 
+    const std::uint64_t incoming = static_cast<std::uint64_t>(vbytes) + ibytes;
+    if (it != m_meshes.end()) {   // a stale copy is replaced below: it does not count against the new one
+        release(it->second);
+        m_meshes.erase(it);
+        it = m_meshes.end();
+    }
+    if (!makeRoom(incoming)) {
+        ++m_overBudgetUploads;
+        if (!m_overBudgetWarned) {
+            m_overBudgetWarned = true;
+            m_log.warning("GPU memory budget exceeded: every resident mesh is in use by the current frame");
+        }
+    }
+
     rhi::Device* rhi = m_device;
     auto vb = adopt(rhi->newBuffer(rhi::Buffer::Immutable, rhi::Buffer::VertexBuffer, vbytes));
     auto ib = adopt(rhi->newBuffer(rhi::Buffer::Immutable, rhi::Buffer::IndexBuffer, ibytes));
@@ -128,10 +175,6 @@ const GpuMesh* GpuMeshCache::acquire(MeshHandle handle, rhi::ResourceUpdateBatch
     updates->uploadStaticBuffer(ib.get(), cpu->indices.data());
     ++m_uploads;
 
-    if (it != m_meshes.end()) { // stale: replace
-        release(it->second);
-        m_meshes.erase(it);
-    }
     GpuMesh gm;
     gm.vertexBuffer = std::move(vb);
     gm.indexBuffer = std::move(ib);

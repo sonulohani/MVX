@@ -105,6 +105,7 @@ Result<std::unique_ptr<Engine>> EngineBuilder::build()
             provider.get(), [&] { return std::make_shared<GpuMeshCache>(gfx, provider, log); });
     }
     engine->m_meshCache->setEvictionAge(m_config.resources.meshEvictionFrames);
+    engine->m_graphics->sharedResources()->setBudget(m_config.resources.gpuMemoryBudget);
 
     // Renderers.
     const RendererFactoryContext fctx{log, engine->m_meshProvider};

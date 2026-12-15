@@ -61,11 +61,18 @@ public:
     [[nodiscard]] std::uint64_t residentBytes() const noexcept;
     /// Total number of mesh uploads performed (tests verify no per-frame re-upload).
     [[nodiscard]] std::uint64_t uploadCount() const noexcept;
+    /// Meshes dropped to stay within the device's GPU memory budget (age-based evictions are not counted).
+    [[nodiscard]] std::uint64_t budgetEvictionCount() const noexcept;
+    /// Uploads that went over the budget because nothing else could be evicted.
+    [[nodiscard]] std::uint64_t overBudgetUploadCount() const noexcept;
     /// Times acquire() withheld a mesh because the upload by another view was not usable yet.
     [[nodiscard]] std::uint64_t deferredCount() const noexcept;
 
 private:
     void release(GpuMesh& mesh);   // m_mutex held
+    /// Evicts least-recently-used meshes not used in the current frame until `incoming` more bytes fit the budget.
+    /// Returns false when they still do not. m_mutex held.
+    bool makeRoom(std::uint64_t incoming);
 
     std::shared_ptr<SharedGpuResources> m_shared;   // first: outlives the buffers below
     rhi::Device* m_device = nullptr;
@@ -78,6 +85,9 @@ private:
     std::uint64_t m_bytes = 0;
     std::uint64_t m_uploads = 0;
     std::uint64_t m_deferred = 0;
+    std::uint64_t m_budgetEvictions = 0;
+    std::uint64_t m_overBudgetUploads = 0;
+    bool m_overBudgetWarned = false;
 };
 
 } // namespace mvx

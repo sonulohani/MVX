@@ -40,7 +40,9 @@ struct RenderConfig {
 };
 
 struct ResourceConfig {
-    /// Soft budget for MVX-created GPU resources (reported, not yet enforced).
+    /// Budget for MVX-created GPU resources. The mesh cache evicts least-recently-used meshes to stay within it
+    /// (they upload again when needed); resources in use by the current frame, volumes and render targets are
+    /// never evicted and may exceed it (see SharedGpuResources::setBudget).
     std::uint64_t gpuMemoryBudget = 1ull << 30;
     /// Frames an unused GPU mesh stays resident before eviction.
     std::uint64_t meshEvictionFrames = 600;

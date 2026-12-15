@@ -302,6 +302,58 @@ private slots:
         QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
     }
 
+    void gpuMemoryBudgetEvictsMeshesNoFrameIsUsing()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        Rig rig;
+        EngineBuilder builder;
+        builder.addRenderer<MeshRenderer>();
+        QVERIFY(setupRig(rig, builder));
+        const Entity a = addCube(rig, "a", Entity{});
+        Image img;
+        QVERIFY(renderToImage(rig, img).ok());
+        auto& cache = rig.engine->gpuMeshes();
+        QCOMPARE(cache.residentCount(), std::size_t{1});
+
+        // Room for one box and a little more, but not for a second box.
+        const auto shared = rig.engine->sharedResources();
+        shared->setBudget(shared->trackedBytes() + cache.residentBytes() / 2);
+
+        auto sphere = rig.engine->meshLibrary()->add(primitives::makeBox({3, 3, 3}));   // same byte size as the cube
+        QVERIFY(sphere.ok());
+        const Entity b = rig.scene.createEntity("b");
+        rig.scene.addComponent<MeshComponent>(b, MeshComponent{sphere.value()});
+        rig.scene.addComponent<MaterialComponent>(b, MaterialComponent{});
+
+        // Only the second box is drawn: the first is unused, so it is evicted to make room.
+        rig.scene.setVisible(a, false);
+        auto s1 = renderToImage(rig, img);
+        QVERIFY(s1.ok());
+        QCOMPARE(cache.residentCount(), std::size_t{1});
+        QCOMPARE(cache.budgetEvictionCount(), std::uint64_t{1});
+        QCOMPARE(cache.overBudgetUploadCount(), std::uint64_t{0});
+        QVERIFY(coveredPixels(img) > 100);
+
+        // And back: the cube uploads again (an evicted mesh is not lost), evicting the second box.
+        rig.scene.setVisible(a, true);
+        rig.scene.setVisible(b, false);
+        auto s2 = renderToImage(rig, img);
+        QVERIFY(s2.ok());
+        QCOMPARE(s2.value().meshUploads, 1u);
+        QCOMPARE(cache.residentCount(), std::size_t{1});
+        QCOMPARE(cache.budgetEvictionCount(), std::uint64_t{2});
+        QVERIFY(coveredPixels(img) > 100);
+
+        // Both in the same frame: neither can be evicted, so the budget is exceeded (and reported), not enforced.
+        rig.scene.setVisible(b, true);
+        QVERIFY(renderToImage(rig, img).ok());
+        QCOMPARE(cache.residentCount(), std::size_t{2});
+        QCOMPARE(cache.overBudgetUploadCount(), std::uint64_t{1});
+        QVERIFY(shared->overBudgetBytes() > 0);
+        QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+    }
+
     void hiddenEntitiesAndStaleMeshHandlesAreNotDrawn()
     {
         MVX_CONTEXT_OR_SKIP(probe);

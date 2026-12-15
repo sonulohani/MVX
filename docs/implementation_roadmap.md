@@ -21,7 +21,7 @@ work lands.
 
 | Track | Priority | Status |
 |---|---|---|
-| GPU resource lifetime management | P0 | done (see [resource_management.md](resource_management.md)): thread-safe deferred destruction, retire before the first frame / after teardown, live/retired resource stats and a leak report when a device dies with live resources, and tracking of every raw pointer between RHI objects (SRB to buffers/textures/samplers, pipelines to SRB and render pass, render targets to attachments and render pass, the command being recorded) so deleting or recreating a resource invalidates its dependents instead of dangling. Remaining: deleting a referenced resource must be serialised with recording on the same device; device loss only reports the failed fence wait and does not change how retired objects are freed; hard budget eviction is Phase 8. |
+| GPU resource lifetime management | P0 | done (see [resource_management.md](resource_management.md)): thread-safe deferred destruction, retire before the first frame / after teardown, live/retired resource stats and a leak report when a device dies with live resources, and tracking of every raw pointer between RHI objects (SRB to buffers/textures/samplers, pipelines to SRB and render pass, render targets to attachments and render pass, the command being recorded) so deleting or recreating a resource invalidates its dependents instead of dangling. Remaining: deleting a referenced resource must be serialised with recording on the same device; device loss only reports the failed fence wait and does not change how retired objects are freed; budget eviction covers unused meshes only (volumes and render targets are never evicted). |
 
 ## Known simplifications done (honest list)
 
@@ -38,7 +38,7 @@ work lands.
 * Install/export is supported (`MVX_INSTALL=ON`) but requires an installed EnTT;
   a FetchContent copy cannot be exported.
 * Native Vulkan interop and `Picking` (as a module) are designed but not built.
-* Resource budgets are tracked as estimates only (hard eviction is Phase 8).
+* The GPU memory budget evicts unused meshes only; volumes and render targets are never evicted, so they can exceed it (reported).
 * Static libraries: Qt resources (shaders) are embedded in `MVX::Rendering`;
   static builds require the consumer to link as documented by Qt for static
   resource libraries. Shared libraries are the tested configuration.
