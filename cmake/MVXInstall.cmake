@@ -50,3 +50,13 @@ write_basic_package_version_file(
     COMPATIBILITY SameMinorVersion)
 install(FILES "${CMAKE_BINARY_DIR}/MVXConfig.cmake" "${CMAKE_BINARY_DIR}/MVXConfigVersion.cmake"
         DESTINATION ${MVX_INSTALL_CMAKEDIR})
+
+# `cpack` in the build directory writes a ZIP of the installation (see docs/api_stability.md).
+set(CPACK_PACKAGE_NAME "MVX")
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "${PROJECT_DESCRIPTION}")
+set(CPACK_PACKAGE_VENDOR "Sonu Lohani")
+set(CPACK_RESOURCE_FILE_LICENSE "${PROJECT_SOURCE_DIR}/LICENSE")
+set(CPACK_GENERATOR ZIP)
+set(CPACK_SOURCE_GENERATOR "")
+include(CPack)

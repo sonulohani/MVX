@@ -118,6 +118,7 @@ same public interfaces. See [extension_api.md](extension_api.md).
 | Frames | [frame_lifecycle.md](frame_lifecycle.md) |
 | GPU resources, context ownership | [resource_management.md](resource_management.md) |
 | Vulkan interop | [vulkan_interoperability.md](vulkan_interoperability.md) |
+| API stability, versioning, packaging | [api_stability.md](api_stability.md) |
 | Qt Quick | [qtquick_integration.md](qtquick_integration.md) |
 | Medical coordinates | [medical_coordinates.md](medical_coordinates.md) |
 | Tests | [testing_strategy.md](testing_strategy.md) |

@@ -5,7 +5,7 @@ if(NOT DEFINED BUILD_SHARED_LIBS)
 endif()
 
 project(MVX
-    VERSION 0.1.0
+    VERSION 0.9.0
     DESCRIPTION "GPU-accelerated medical visualization engine"
     LANGUAGES CXX)
 

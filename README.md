@@ -10,7 +10,7 @@ or none (offscreen).
 > graph for GPU execution, a thin RHI for graphics abstraction, Vulkan for GPU
 > acceleration.
 
-Status: early. See [docs/implementation_roadmap.md](docs/implementation_roadmap.md)
+Status: 0.9 (API frozen, additive-only until 1.0: [docs/api_stability.md](docs/api_stability.md)). See [docs/implementation_roadmap.md](docs/implementation_roadmap.md)
 for what exists and what is planned, and [docs/architecture.md](docs/architecture.md)
 for the design.
 
