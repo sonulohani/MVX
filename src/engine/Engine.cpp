@@ -301,6 +301,8 @@ Result<FrameStats> Engine::renderImpl(std::shared_ptr<const SceneRenderData> sna
     stats.meshUploads = static_cast<std::uint32_t>(m_meshCache->uploadCount() - uploadsBefore);
     if (m_meshCache->deferredCount() != deferredBefore)
         stats.redrawRequested = true;   // a mesh uploaded by another view is not usable in this frame yet
+    if (m_meshCache->pendingCount() != 0)
+        stats.redrawRequested = true;   // meshes still being prepared or waiting for upload budget
     if (m_aBuffer && m_aBuffer->statsPending())
         stats.redrawRequested = true;   // the A-buffer statistics land with a later frame
     stats.cpuMilliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();

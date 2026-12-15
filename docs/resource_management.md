@@ -84,6 +84,24 @@ stateDiagram-v2
   textures are not evicted (their `shared_ptr`s are held by the views that draw them); streamed volumes already
   keep their own brick budget.
 
+## Async mesh preparation and upload throttling
+
+Both are opt-in through `ResourceConfig` and affect meshes only (`GpuMeshCache::setUploadPolicy`).
+
+* `asyncMeshPreparation`: the interleaved vertex data (and generated normals) of a new or updated mesh is built on a
+  worker thread. Until it is ready `acquire()` returns nothing for a new mesh and keeps returning the previous
+  revision for an updated one; `GpuMeshCache::pendingCount()` is non-zero and the engine sets
+  `FrameStats::redrawRequested` so the host asks for another frame. The GPU upload itself still happens inside the
+  frame on the render thread: the Vulkan device is single-threaded, and a separate transfer queue is not used.
+* `meshUploadBytesPerFrame`: caps the bytes of new meshes uploaded per frame (at least one mesh always goes, so a
+  large mesh cannot starve). The rest wait for later frames (`throttledCount()`), which turns a hitch when a big
+  scene is loaded into a few slightly longer frames.
+
+Measured on the six example bone meshes (`mvx_bench mesh --async-meshes`): preparing a mesh takes about 0.2 ms, so
+the scene is complete at about the same time (7-12 ms, dominated by creating the pipelines); the first frame returns
+after ~1 ms instead of 8-10 ms. The option pays off for large meshes, where `mesh.prepare` is the larger part; it
+does nothing for volumes, whose upload is a single texture (see the staging pool and the move upload).
+
 ## Staging pool
 
 Uploads (static buffers, textures) go through a host-visible staging buffer per update batch. The device keeps

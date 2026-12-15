@@ -35,6 +35,8 @@ struct Rig {
 
 TransparencyMode gTransparency = TransparencyMode::Sorted;
 int gPeelLayers = 4;
+bool gAsyncMeshes = false;
+std::uint64_t gUploadBytesPerFrame = 0;
 std::string gPipelineCachePath;   // set by the pipeline cache test only
 
 mvx::EngineConfig testConfig()
@@ -44,6 +46,8 @@ mvx::EngineConfig testConfig()
     c.rendering.depthPeelLayers = gPeelLayers;
     c.graphics = test::testGraphicsConfig();
     c.graphics.pipelineCachePath = gPipelineCachePath;
+    c.resources.asyncMeshPreparation = gAsyncMeshes;
+    c.resources.meshUploadBytesPerFrame = gUploadBytesPerFrame;
     return c;
 }
 
@@ -359,6 +363,48 @@ private slots:
             QVERIFY(coveredPixels(img) > 500);
         }
         QVERIFY(QFileInfo(path).size() != 200);
+    }
+
+    void asyncPreparationAndUploadThrottleSpreadMeshesOverFrames()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        gAsyncMeshes = true;
+        gUploadBytesPerFrame = 1;   // one mesh per frame (the minimum)
+        struct Reset { ~Reset() { gAsyncMeshes = false; gUploadBytesPerFrame = 0; } } reset;
+        Rig rig;
+        EngineBuilder builder;
+        builder.addRenderer<MeshRenderer>();
+        QVERIFY(setupRig(rig, builder));
+        constexpr int kMeshes = 3;
+        for (int i = 0; i < kMeshes; ++i) {
+            auto h = rig.engine->meshLibrary()->add(primitives::makeBox({2.0 + i, 2.0 + i, 2.0 + i}));
+            QVERIFY(h.ok());
+            const Entity e = rig.scene.createEntity("m");
+            rig.scene.addComponent<MeshComponent>(e, MeshComponent{h.value()});
+            rig.scene.addComponent<MaterialComponent>(e, MaterialComponent{});
+            rig.scene.setLocalTransform(e, Transform::fromTranslation({(i - 1) * 6.0, 0, 0}));
+        }
+
+        // Frame by frame the meshes appear; the engine keeps asking for frames until all are in.
+        int frames = 0;
+        std::uint32_t uploads = 0;
+        Image img;
+        for (; frames < 200; ++frames) {
+            auto r = renderToImage(rig, img);
+            QVERIFY(r.ok());
+            QVERIFY2(r.value().meshUploads <= 1u, "more than one mesh uploaded in a frame");   // the throttle
+            uploads += r.value().meshUploads;
+            if (!r.value().redrawRequested)
+                break;
+            QTest::qWait(2);   // let the workers run
+        }
+        QVERIFY2(frames < 200, "meshes never finished loading");
+        QCOMPARE(uploads, (std::uint32_t)kMeshes);
+        QCOMPARE(rig.engine->gpuMeshes().pendingCount(), std::size_t{0});
+        QVERIFY(rig.engine->gpuMeshes().throttledCount() > 0);
+        QVERIFY(coveredPixels(img) > 500);
+        QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
     }
 
     void gpuMemoryBudgetEvictsMeshesNoFrameIsUsing()

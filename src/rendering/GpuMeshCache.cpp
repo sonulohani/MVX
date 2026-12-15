@@ -8,6 +8,7 @@
 #include <mvx/core/Profiler.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <vector>
 
@@ -51,7 +52,56 @@ std::uint64_t GpuMeshCache::overBudgetUploadCount() const noexcept
     return m_overBudgetUploads;
 }
 
-GpuMeshCache::~GpuMeshCache() { releaseAll(); }
+void GpuMeshCache::setUploadPolicy(bool asyncPreparation, std::uint64_t bytesPerFrame) noexcept
+{
+    std::lock_guard lock(m_mutex);
+    m_async = asyncPreparation;
+    m_bytesPerFrame = bytesPerFrame;
+}
+std::size_t GpuMeshCache::pendingCount() const noexcept
+{
+    std::lock_guard lock(m_mutex);
+    return m_pending.size();
+}
+std::uint64_t GpuMeshCache::throttledCount() const noexcept
+{
+    std::lock_guard lock(m_mutex);
+    return m_throttled;
+}
+
+GpuMeshCache::~GpuMeshCache()
+{
+    {   // workers hold only the CPU mesh, but finish them before the cache goes away
+        std::lock_guard lock(m_mutex);
+        for (auto& [h, p] : m_pending)
+            if (p.data.valid())
+                p.data.wait();
+        m_pending.clear();
+    }
+    releaseAll();
+}
+
+std::shared_ptr<GpuMeshCache::Prepared> GpuMeshCache::prepare(std::shared_ptr<const TriangleMesh> cpu)
+{
+    MVX_PROFILE_ZONE("mesh.prepare");
+    auto out = std::make_shared<Prepared>();
+    // Interleave position + normal (compute normals when the mesh has none).
+    std::vector<Vec3f> normals;
+    const std::vector<Vec3f>* nrm = &cpu->normals;
+    if (cpu->normals.empty()) {
+        TriangleMesh tmp = *cpu;
+        tmp.computeNormals();
+        normals = std::move(tmp.normals);
+        nrm = &normals;
+    }
+    out->vertices.resize(cpu->positions.size() * 6);
+    for (std::size_t i = 0; i < cpu->positions.size(); ++i) {
+        std::memcpy(&out->vertices[i * 6], &cpu->positions[i], sizeof(Vec3f));
+        std::memcpy(&out->vertices[i * 6 + 3], &(*nrm)[i], sizeof(Vec3f));
+    }
+    out->cpu = std::move(cpu);
+    return out;
+}
 
 bool GpuMeshCache::makeRoom(std::uint64_t incoming)
 {
@@ -89,11 +139,14 @@ void GpuMeshCache::releaseAll()
     for (auto& [h, m] : m_meshes)
         release(m);
     m_meshes.clear();
+    m_pending.clear();
 }
 
 void GpuMeshCache::beginFrame(std::uint64_t frameIndex)
 {
     std::lock_guard lock(m_mutex);
+    if (frameIndex > m_frame)
+        m_uploadedThisFrame = 0;   // a new frame: the upload allowance starts over
     m_frame = std::max(m_frame, frameIndex);
     for (auto it = m_meshes.begin(); it != m_meshes.end();) {
         if (m_frame > it->second.lastUsedFrame + m_evictionAge) {
@@ -113,6 +166,7 @@ const GpuMesh* GpuMeshCache::acquire(MeshHandle handle, rhi::ResourceUpdateBatch
     const std::uint64_t revision = m_provider->revision(handle);
     auto it = m_meshes.find(handle);
     if (revision == 0) { // unknown or removed
+        m_pending.erase(handle);
         if (it != m_meshes.end()) {
             release(it->second);
             m_meshes.erase(it);
@@ -129,26 +183,50 @@ const GpuMesh* GpuMeshCache::acquire(MeshHandle handle, rhi::ResourceUpdateBatch
     }
 
     MVX_PROFILE_ZONE("mesh.gpuUpload");
-    const auto cpu = m_provider->mesh(handle);
-    if (!cpu || cpu->positions.empty() || cpu->indices.empty())
+    const auto cpuMesh = m_provider->mesh(handle);
+    if (!cpuMesh || cpuMesh->positions.empty() || cpuMesh->indices.empty()) {
+        m_pending.erase(handle);
         return nullptr;
+    }
 
-    // Interleave position + normal (compute normals when the mesh has none).
-    std::vector<Vec3f> normals;
-    const std::vector<Vec3f>* nrm = &cpu->normals;
-    if (cpu->normals.empty()) {
-        TriangleMesh tmp = *cpu;
-        tmp.computeNormals();
-        normals = std::move(tmp.normals);
-        nrm = &normals;
+    std::shared_ptr<Prepared> prepared;
+    if (m_async) {
+        auto pit = m_pending.find(handle);
+        if (pit == m_pending.end() || pit->second.revision != revision) {   // (re)start preparation
+            Pending p;
+            p.revision = revision;
+            p.data = std::async(std::launch::async, [cpuMesh] { return prepare(cpuMesh); }).share();
+            pit = m_pending.insert_or_assign(handle, std::move(p)).first;
+        }
+        if (pit->second.data.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            // Not ready: keep showing the previous revision, if there is one.
+            if (it != m_meshes.end() && m_device->isAvailable(it->second.uploadStamp)) {
+                it->second.lastUsedFrame = m_frame;
+                return &it->second;
+            }
+            return nullptr;
+        }
+        prepared = pit->second.data.get();
+    } else {
+        prepared = prepare(cpuMesh);
     }
-    std::vector<float> vertices(cpu->positions.size() * 6);
-    for (std::size_t i = 0; i < cpu->positions.size(); ++i) {
-        std::memcpy(&vertices[i * 6], &cpu->positions[i], sizeof(Vec3f));
-        std::memcpy(&vertices[i * 6 + 3], &(*nrm)[i], sizeof(Vec3f));
-    }
+    const auto& cpu = prepared->cpu;
+    const std::vector<float>& vertices = prepared->vertices;
     const auto vbytes = static_cast<std::uint32_t>(vertices.size() * sizeof(float));
     const auto ibytes = static_cast<std::uint32_t>(cpu->indices.size() * sizeof(std::uint32_t));
+
+    if (m_bytesPerFrame != 0 && m_uploadedThisFrame != 0 && m_uploadedThisFrame + vbytes + ibytes > m_bytesPerFrame) {
+        ++m_throttled;   // over this frame's allowance: stays pending (async) or is prepared again next frame
+        if (!m_async)
+            m_pending[handle] = Pending{revision, {}};   // marks it as waiting so the engine asks for a frame
+        if (it != m_meshes.end() && m_device->isAvailable(it->second.uploadStamp)) {
+            it->second.lastUsedFrame = m_frame;
+            return &it->second;
+        }
+        return nullptr;
+    }
+    m_uploadedThisFrame += static_cast<std::uint64_t>(vbytes) + ibytes;
+    m_pending.erase(handle);
 
     const std::uint64_t incoming = static_cast<std::uint64_t>(vbytes) + ibytes;
     if (it != m_meshes.end()) {   // a stale copy is replaced below: it does not count against the new one

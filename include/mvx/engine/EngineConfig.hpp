@@ -46,6 +46,11 @@ struct ResourceConfig {
     std::uint64_t gpuMemoryBudget = 1ull << 30;
     /// Frames an unused GPU mesh stays resident before eviction.
     std::uint64_t meshEvictionFrames = 600;
+    /// Build the GPU vertex data of new meshes on a worker thread instead of inside the frame. A mesh appears a
+    /// frame or more after it is first needed (the engine reports FrameStats::redrawRequested until then).
+    bool asyncMeshPreparation = false;
+    /// Upload at most this many bytes of new meshes per frame (0 = unlimited); at least one mesh per frame.
+    std::uint64_t meshUploadBytesPerFrame = 0;
 };
 
 /// Initialization-time configuration. Immutable after Engine creation.

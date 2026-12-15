@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstdint>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -49,6 +50,17 @@ public:
 
     /// Frames a mesh may stay unused before it is evicted.
     void setEvictionAge(std::uint64_t frames) noexcept { m_evictionAge = frames; }
+    /// Opt-in upload pipelining (both off by default, which uploads everything the frame needs at once).
+    /// `asyncPreparation`: the interleaved vertex data (and generated normals) are built on a worker thread; until
+    /// it is ready the mesh is simply not drawn (acquire() returns nullptr, or the previous revision while a mesh
+    /// is being replaced) and pendingCount() tells the engine to ask for another frame.
+    /// `bytesPerFrame` (0 = unlimited): upload at most this many bytes of new meshes per frame - at least one mesh
+    /// is always uploaded so large meshes make progress; the rest wait for later frames (throttledCount()).
+    void setUploadPolicy(bool asyncPreparation, std::uint64_t bytesPerFrame) noexcept;
+    /// Meshes whose data is being prepared or is waiting for upload budget: the view is incomplete until 0.
+    [[nodiscard]] std::size_t pendingCount() const noexcept;
+    /// Times acquire() postponed an upload because of the per-frame byte limit.
+    [[nodiscard]] std::uint64_t throttledCount() const noexcept;
     /// Frame clock for eviction. Views of a shared cache each count their own frames; the highest one wins.
     void beginFrame(std::uint64_t frameIndex);
 
@@ -69,6 +81,15 @@ public:
     [[nodiscard]] std::uint64_t deferredCount() const noexcept;
 
 private:
+    struct Prepared {
+        std::vector<float> vertices;   ///< position + normal, interleaved
+        std::shared_ptr<const TriangleMesh> cpu;
+    };
+    struct Pending {
+        std::uint64_t revision = 0;
+        std::shared_future<std::shared_ptr<Prepared>> data;
+    };
+    [[nodiscard]] static std::shared_ptr<Prepared> prepare(std::shared_ptr<const TriangleMesh> cpu);
     void release(GpuMesh& mesh);   // m_mutex held
     /// Evicts least-recently-used meshes not used in the current frame until `incoming` more bytes fit the budget.
     /// Returns false when they still do not. m_mutex held.
@@ -88,6 +109,11 @@ private:
     std::uint64_t m_budgetEvictions = 0;
     std::uint64_t m_overBudgetUploads = 0;
     bool m_overBudgetWarned = false;
+    bool m_async = false;
+    std::uint64_t m_bytesPerFrame = 0;
+    std::uint64_t m_uploadedThisFrame = 0;
+    std::uint64_t m_throttled = 0;
+    std::unordered_map<MeshHandle, Pending> m_pending;
 };
 
 } // namespace mvx

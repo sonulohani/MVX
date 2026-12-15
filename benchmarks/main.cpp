@@ -44,6 +44,7 @@ struct Options {
     int reps = 3;
     bool validation = false;
     bool json = false;
+    bool asyncMeshes = false;
     std::string pipelineCache;   // --pipeline-cache FILE: persist compiled pipelines between runs
 };
 
@@ -93,6 +94,7 @@ EngineConfig makeConfig(const Options& o)
 {
     EngineConfig c;
     c.graphics.validationEnabled = o.validation;
+    c.resources.asyncMeshPreparation = o.asyncMeshes;
     c.graphics.pipelineCachePath = o.pipelineCache;
     return c;
 }
@@ -144,9 +146,21 @@ Result1 benchMesh(const Options& o)
     }
     const auto info = RenderTargetInfo::fromOffscreen(*target.value());
     const auto t1 = Clock::now();
-    if (auto r = engine->render(scene, camera, info); !r)
-        std::exit(2);
-    res.firstFrameMs = msSince(t1);
+    double firstFrame = 0, untilComplete = 0;
+    for (int n = 0;; ++n) {   // with --async-meshes the scene completes over several frames
+        const auto tf = Clock::now();
+        auto r = engine->render(scene, camera, info);
+        if (!r)
+            std::exit(2);
+        if (n == 0)
+            firstFrame = msSince(tf);
+        if (!r.value().redrawRequested || n > 10000)
+            break;
+    }
+    untilComplete = msSince(t1);
+    res.firstFrameMs = o.asyncMeshes ? untilComplete : firstFrame;   // async: time until every mesh is on screen
+    if (o.asyncMeshes)
+        std::printf("  (async: first frame returned after %.2f ms, complete after %.2f ms)\n", firstFrame, untilComplete);
     for (int i = 0; i < o.frames; ++i) {
         const auto t = Clock::now();
         if (auto r = engine->render(scene, camera, info); !r)
@@ -266,6 +280,8 @@ int main(int argc, char** argv)
             o.reps = std::atoi(argv[++i]);
         else if (a == "--pipeline-cache" && i + 1 < argc)
             o.pipelineCache = argv[++i];
+        else if (a == "--async-meshes")
+            o.asyncMeshes = true;
         else if (a == "--validation")
             o.validation = true;
         else if (a == "--json")
