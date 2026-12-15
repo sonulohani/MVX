@@ -736,6 +736,10 @@ struct DeviceCreateInfo {
     /// Optional: pick only queue families that can present to your windows
     /// (glfwGetPhysicalDevicePresentationSupport). Arguments are VkInstance, VkPhysicalDevice, family.
     std::function<bool(void*, void*, std::uint32_t)> queueFamilyCanPresent;
+    /// File that persists the Vulkan pipeline cache between runs (UTF-8 path; empty = no persistence). Read when the
+    /// device is created - ignored if it is missing, corrupt or from another GPU/driver - and written when the
+    /// device is destroyed or Device::savePipelineCache() is called. Not used for adopted devices.
+    std::string pipelineCachePath;
     /// Receives validation-layer messages (severity: 0 info/verbose, 1 warning, 2 error, 3 notice from MVX itself).
     std::function<void(int severity, const std::string& message)> messageCallback;
 };
@@ -754,6 +758,11 @@ public:
     Device& operator=(const Device&) = delete;
 
     [[nodiscard]] bool ownsDevice() const noexcept;
+    /// Writes the pipeline cache to DeviceCreateInfo::pipelineCachePath now (it is also written on destruction).
+    /// False when no path is set, the cache is empty or the file cannot be written.
+    bool savePipelineCache();
+    /// Bytes of a saved cache accepted when the device was created (0: none, or rejected).
+    [[nodiscard]] std::uint64_t pipelineCacheLoadedBytes() const noexcept;
     /// The validation layer was requested and is active.
     [[nodiscard]] bool validationActive() const noexcept;
     [[nodiscard]] DriverInfo driverInfo() const;

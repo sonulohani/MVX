@@ -19,6 +19,7 @@ rhi::DeviceCreateInfo toCreateInfo(const GraphicsConfig& c)
     info.applicationName = c.applicationName;
     info.validation = c.validationEnabled;
     info.debugMarkers = c.debugMarkers;
+    info.pipelineCachePath = c.pipelineCachePath;
     info.adapterIndex = c.adapterIndex;
     info.instanceExtensions = c.instanceExtensions;
     info.deviceExtensions = c.deviceExtensions;

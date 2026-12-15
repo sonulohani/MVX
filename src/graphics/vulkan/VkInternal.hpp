@@ -270,6 +270,9 @@ struct Device::Impl {
     std::map<std::string, VkDescriptorSetLayout> setLayouts;
     std::map<VkDescriptorSetLayout, VkPipelineLayout> pipelineLayouts;
     VkPipelineCache pipelineCache = VK_NULL_HANDLE;
+    std::string pipelineCachePath;               ///< empty: not persisted
+    std::uint64_t pipelineCacheLoadedBytes = 0;
+    bool savePipelineCache();
 
     // live resources (for orphaning on device destruction)
     std::unordered_set<Resource*> resources;

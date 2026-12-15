@@ -7,7 +7,7 @@
 // Representative load benchmarks: the example bone meshes and the example NRRD volume, from file to
 // steady-state frames, with the profiler zones of the engine printed at the end.
 //
-//   mvx_bench [mesh|volume|all] [--frames N] [--reps N] [--validation] [--json]
+//   mvx_bench [mesh|volume|all] [--frames N] [--reps N] [--validation] [--json] [--pipeline-cache FILE]
 //
 // Per scenario it reports: CPU load (disk -> memory), the first frame (GPU upload + pipeline
 // creation), and the steady-state frame time (mean / p95 / max). Run a Release build.
@@ -44,6 +44,7 @@ struct Options {
     int reps = 3;
     bool validation = false;
     bool json = false;
+    std::string pipelineCache;   // --pipeline-cache FILE: persist compiled pipelines between runs
 };
 
 struct Series {
@@ -92,6 +93,7 @@ EngineConfig makeConfig(const Options& o)
 {
     EngineConfig c;
     c.graphics.validationEnabled = o.validation;
+    c.graphics.pipelineCachePath = o.pipelineCache;
     return c;
 }
 
@@ -221,6 +223,8 @@ int main(int argc, char** argv)
             o.frames = std::atoi(argv[++i]);
         else if (a == "--reps" && i + 1 < argc)
             o.reps = std::atoi(argv[++i]);
+        else if (a == "--pipeline-cache" && i + 1 < argc)
+            o.pipelineCache = argv[++i];
         else if (a == "--validation")
             o.validation = true;
         else if (a == "--json")
@@ -228,7 +232,7 @@ int main(int argc, char** argv)
         else if (a == "mesh" || a == "volume" || a == "all")
             o.scenario = a;
         else {
-            std::fprintf(stderr, "usage: mvx_bench [mesh|volume|all] [--frames N] [--reps N] [--validation] [--json]\n");
+            std::fprintf(stderr, "usage: mvx_bench [mesh|volume|all] [--frames N] [--reps N] [--validation] [--json] [--pipeline-cache FILE]\n");
             return 64;
         }
     }

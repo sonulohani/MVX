@@ -84,6 +84,17 @@ stateDiagram-v2
   textures are not evicted (their `shared_ptr`s are held by the views that draw them); streamed volumes already
   keep their own brick budget.
 
+## Pipeline cache
+
+Every device has one `VkPipelineCache`, shared by all pipelines created on it. Set
+`GraphicsConfig::pipelineCachePath` (owned devices) to keep it between runs: the file is read when the device is
+created and written (to a temporary file, then renamed) when the device is destroyed or on
+`rhi::Device::savePipelineCache()`. A file that is missing, truncated, or written by another GPU or driver (the
+Vulkan cache header - vendor, device, `pipelineCacheUUID` - is checked before the driver sees it) is ignored and
+replaced. The gain depends on the driver's shader compiler: on the development machine the first mesh frame goes
+from about 11 ms to 9 ms, a larger win is expected on drivers that compile slowly. Adopted devices are not
+persisted; the host owns the device.
+
 ## Sharing GPU resources across views (ADR-0014)
 
 Everything that belongs to a Vulkan device rather than to a view lives in a reference-counted

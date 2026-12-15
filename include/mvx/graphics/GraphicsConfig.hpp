@@ -23,6 +23,9 @@ struct GraphicsConfig {
     bool validationEnabled = false;
     /// Index into the adapter list; -1 = automatic (prefers a discrete GPU).
     int adapterIndex = -1;
+    /// File that persists compiled pipelines between runs (UTF-8 path; empty = off). Shader-heavy views create
+    /// their pipelines much faster on the second run. Owned devices only.
+    std::string pipelineCachePath;
     /// Label GPU work for debuggers such as RenderDoc (VK_EXT_debug_utils).
     bool debugMarkers = false;
 

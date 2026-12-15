@@ -7,7 +7,11 @@
 #include "VkInternal.hpp"
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <vector>
 #include <cassert>
+#include <cstring>
 
 #include <mvx/graphics/rhi/Native.hpp>
 
@@ -489,8 +493,10 @@ void Device::Impl::destroyAll()
     for (auto& [sl, pl] : pipelineLayouts)
         vkDestroyPipelineLayout(device, pl, nullptr);
     pipelineLayouts.clear();
-    if (pipelineCache)
+    if (pipelineCache) {
+        savePipelineCache();
         vkDestroyPipelineCache(device, pipelineCache, nullptr);
+    }
     pipelineCache = VK_NULL_HANDLE;
     if (ownsDevice) {
         vkDestroyDevice(device, nullptr);
@@ -708,6 +714,33 @@ std::vector<AdapterDescription> Device::enumerateAdapters(const DeviceCreateInfo
 
 namespace {
 
+/// A saved pipeline cache, or empty when the file is missing or was written for another device or driver. The
+/// Vulkan spec gives the cache a header (length, version, vendor, device, pipelineCacheUUID); drivers are
+/// supposed to validate it themselves, but not all do, so check it here before handing the data over.
+std::vector<std::uint8_t> readPipelineCacheFile(const std::string& path, const VkPhysicalDeviceProperties& props)
+{
+    if (path.empty())
+        return {};
+    std::ifstream f(std::filesystem::u8path(path), std::ios::binary | std::ios::ate);
+    if (!f)
+        return {};
+    const std::streamoff size = f.tellg();
+    constexpr std::streamoff kHeader = 16 + VK_UUID_SIZE;
+    if (size < kHeader || size > (std::streamoff{1} << 30))
+        return {};
+    std::vector<std::uint8_t> data(static_cast<std::size_t>(size));
+    f.seekg(0);
+    if (!f.read(reinterpret_cast<char*>(data.data()), size))
+        return {};
+    std::uint32_t header[4];
+    std::memcpy(header, data.data(), sizeof header);
+    if (header[0] < kHeader || header[0] > data.size() || header[1] != VK_PIPELINE_CACHE_HEADER_VERSION_ONE ||
+        header[2] != props.vendorID || header[3] != props.deviceID ||
+        std::memcmp(data.data() + 16, props.pipelineCacheUUID, VK_UUID_SIZE) != 0)
+        return {};
+    return data;
+}
+
 bool createSlots(Device::Impl& impl, std::uint32_t count, std::string* error)
 {
     impl.slots.resize(count);
@@ -732,17 +765,61 @@ bool createSlots(Device::Impl& impl, std::uint32_t count, std::string* error)
             return false;
         }
     }
+    const std::vector<std::uint8_t> saved = readPipelineCacheFile(impl.pipelineCachePath, impl.props);
     VkPipelineCacheCreateInfo pc{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-    vkCreatePipelineCache(impl.device, &pc, nullptr, &impl.pipelineCache);
+    pc.initialDataSize = saved.size();
+    pc.pInitialData = saved.empty() ? nullptr : saved.data();
+    if (vkCreatePipelineCache(impl.device, &pc, nullptr, &impl.pipelineCache) != VK_SUCCESS && !saved.empty()) {
+        pc.initialDataSize = 0;   // the driver refused the saved data: start empty
+        pc.pInitialData = nullptr;
+        vkCreatePipelineCache(impl.device, &pc, nullptr, &impl.pipelineCache);
+    } else {
+        impl.pipelineCacheLoadedBytes = saved.size();
+    }
     return true;
 }
 
 } // namespace
 
+bool Device::Impl::savePipelineCache()
+{
+    if (pipelineCachePath.empty() || !pipelineCache)
+        return false;
+    std::size_t size = 0;
+    if (vkGetPipelineCacheData(device, pipelineCache, &size, nullptr) != VK_SUCCESS || size == 0)
+        return false;
+    std::vector<std::uint8_t> data(size);
+    if (vkGetPipelineCacheData(device, pipelineCache, &size, data.data()) != VK_SUCCESS)
+        return false;
+    data.resize(size);
+    // Write beside the target and rename, so a crash or a second process never leaves a half-written cache.
+    const std::filesystem::path target = std::filesystem::u8path(pipelineCachePath);
+    std::filesystem::path tmp = target;
+    tmp += ".tmp";
+    std::error_code ec;
+    if (target.has_parent_path())
+        std::filesystem::create_directories(target.parent_path(), ec);
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size())))
+            return false;
+    }
+    std::filesystem::rename(tmp, target, ec);
+    if (ec) {
+        std::filesystem::remove(tmp, ec);
+        return false;
+    }
+    return true;
+}
+
+bool Device::savePipelineCache() { return d->savePipelineCache(); }
+std::uint64_t Device::pipelineCacheLoadedBytes() const noexcept { return d->pipelineCacheLoadedBytes; }
+
 std::unique_ptr<Device> Device::create(const DeviceCreateInfo& info, std::string* error)
 {
     std::unique_ptr<Device> dev(new Device);
     Impl& d = *dev->d;
+    d.pipelineCachePath = info.pipelineCachePath;
     d.messageCallback = info.messageCallback;
     d.debugMarkers = info.debugMarkers;
     d.ownsDevice = true;

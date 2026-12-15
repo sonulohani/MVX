@@ -35,6 +35,7 @@ struct Rig {
 
 TransparencyMode gTransparency = TransparencyMode::Sorted;
 int gPeelLayers = 4;
+std::string gPipelineCachePath;   // set by the pipeline cache test only
 
 mvx::EngineConfig testConfig()
 {
@@ -42,6 +43,7 @@ mvx::EngineConfig testConfig()
     c.rendering.transparency = gTransparency;
     c.rendering.depthPeelLayers = gPeelLayers;
     c.graphics = test::testGraphicsConfig();
+    c.graphics.pipelineCachePath = gPipelineCachePath;
     return c;
 }
 
@@ -300,6 +302,63 @@ private slots:
         auto s4 = renderToImage(rig, img);
         QCOMPARE(s4.value().meshUploads, 1u);
         QCOMPARE((qulonglong)rig.engine->graphics().validationMessageCount(), (qulonglong)0);
+    }
+
+    void pipelineCacheIsSavedLoadedAndCorruptionIsIgnored()
+    {
+        MVX_CONTEXT_OR_SKIP(probe);
+        probe.reset();
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("sub/pipelines.bin");   // the directory is created on demand
+        gPipelineCachePath = path.toStdString();
+        struct Reset { ~Reset() { gPipelineCachePath.clear(); } } reset;
+
+        qint64 savedSize = 0;
+        {
+            Rig rig;
+            EngineBuilder builder;
+            builder.addRenderer<MeshRenderer>();
+            QVERIFY(setupRig(rig, builder));
+            addCube(rig, "c", Entity{});
+            Image img;
+            QVERIFY(renderToImage(rig, img).ok());
+            QCOMPARE(rig.engine->graphics().rhi()->pipelineCacheLoadedBytes(), std::uint64_t{0});   // first run: nothing saved yet
+            QVERIFY(rig.engine->graphics().rhi()->savePipelineCache());
+            savedSize = QFileInfo(path).size();
+            QVERIFY(savedSize > 32);
+        }   // destroying the device writes it again
+        QVERIFY(QFileInfo(path).size() >= savedSize);
+        savedSize = QFileInfo(path).size();
+
+        {   // second run: the saved cache is accepted
+            Rig rig;
+            EngineBuilder builder;
+            builder.addRenderer<MeshRenderer>();
+            QVERIFY(setupRig(rig, builder));
+            QCOMPARE((qint64)rig.engine->graphics().rhi()->pipelineCacheLoadedBytes(), savedSize);
+            addCube(rig, "c", Entity{});
+            Image img;
+            QVERIFY(renderToImage(rig, img).ok());
+            QVERIFY(coveredPixels(img) > 500);
+        }
+
+        {   // a corrupt file is ignored (and replaced when the device goes away)
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write(QByteArray(200, 'x'));
+            f.close();
+            Rig rig;
+            EngineBuilder builder;
+            builder.addRenderer<MeshRenderer>();
+            QVERIFY(setupRig(rig, builder));
+            QCOMPARE(rig.engine->graphics().rhi()->pipelineCacheLoadedBytes(), std::uint64_t{0});
+            addCube(rig, "c", Entity{});
+            Image img;
+            QVERIFY(renderToImage(rig, img).ok());
+            QVERIFY(coveredPixels(img) > 500);
+        }
+        QVERIFY(QFileInfo(path).size() != 200);
     }
 
     void gpuMemoryBudgetEvictsMeshesNoFrameIsUsing()
