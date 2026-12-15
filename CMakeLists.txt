@@ -14,7 +14,7 @@ list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake")
 # ---------------------------------------------------------------- options --
 option(MVX_BUILD_TESTS       "Build the test suites (they use Qt Test; MVX itself does not need Qt)" ON)
 option(MVX_BUILD_EXAMPLES    "Build the examples"                 ON)
-option(MVX_BUILD_BENCHMARKS  "Build the benchmarks (none yet)"    OFF)
+option(MVX_BUILD_BENCHMARKS  "Build the benchmarks (benchmarks/mvx_bench)" OFF)
 option(MVX_ENABLE_VALIDATION "Allow requesting Vulkan validation" ON)
 option(MVX_FETCH_DEPENDENCIES
        "Download missing dependencies (EnTT) with FetchContent" OFF)
@@ -100,6 +100,10 @@ endif()
 if(MVX_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
+endif()
+
+if(MVX_BUILD_BENCHMARKS)
+    add_subdirectory(benchmarks)
 endif()
 
 if(MVX_INSTALL AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/cmake/MVXInstall.cmake")
