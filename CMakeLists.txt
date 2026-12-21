@@ -34,7 +34,7 @@ option(MVX_BUILD_MEDICAL     "Build MVX::Medical (measurements; needs Imaging)" 
 option(MVX_BUILD_ANNOTATION  "Build MVX::Annotation (points, lines, planes, text, gizmos... for surgical screens)" ON)
 option(MVX_ENABLE_NATIVE_VULKAN_INTEROP "Native Vulkan interop (not implemented yet)" OFF)
 option(MVX_ENABLE_DICOM      "DICOM adapter (not implemented yet)"      OFF)
-option(MVX_ENABLE_NIFTI      "NIfTI adapter (not implemented yet)"      OFF)
+option(MVX_ENABLE_NIFTI      "Build the NIfTI loader into MVX::Imaging (no dependencies)"       ON)
 
 # Examples: Qt Quick examples (examples/qtquick) are built with MVX_BUILD_QTQUICK. The Qt-free windowed
 # examples (examples/native) use the UI toolkit chosen here:
@@ -64,7 +64,7 @@ foreach(_opt PICKING)
         message(FATAL_ERROR "MVX_BUILD_${_opt} is not implemented yet (see docs/implementation_roadmap.md)")
     endif()
 endforeach()
-foreach(_opt ENABLE_NATIVE_VULKAN_INTEROP ENABLE_DICOM ENABLE_NIFTI)
+foreach(_opt ENABLE_NATIVE_VULKAN_INTEROP)
     if(MVX_${_opt})
         message(FATAL_ERROR "MVX_${_opt} is not implemented yet (see docs/implementation_roadmap.md)")
     endif()
