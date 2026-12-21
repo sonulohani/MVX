@@ -156,7 +156,17 @@ one PNG and prints an ROI mean and bone volume.
 on a worker thread and shows it in four `SceneWindow`s, each with its own `Session`: a 3D
 view (DVR with bone / soft-tissue / lung looks, or MIP) and the axial, coronal and sagittal
 slices with a shared crosshair. A slider under each slice scrolls it (the mouse wheel does too);
-two more set the window level and width. `mvx_example_nrrd_viewer [file.nrrd] [--grab out.png]`.
+two more set the window level and width. `mvx_example_nrrd_viewer [volume] [--grab out.png]`.
+Despite the name it opens NRRD, NIfTI (`.nii`, `.nii.gz`) and DICOM (a directory; the
+largest series when there are several). `mvx_native_nrrd_viewer` is the GLFW counterpart.
+Choosing a loader from the path is done by a small header, `examples/common/VolumeFile.hpp`:
+that is application policy, so the library keeps one loader per format.
+
+`examples/volume_info` is a console tool that needs no GPU:
+`mvx_example_volume_info <volume | dicom-directory> [--series UID] [--recursive] [--no-preview]`
+lists the series of a DICOM folder, prints dimensions, spacing, patient-space placement and
+value range, and draws the middle slice as ASCII. It is the shortest example of using the
+three loaders.
 
 `examples/streaming_viewer` (needs `MVX_BUILD_QTQUICK`) streams a volume through a small GPU brick cache:
 a procedural 4096³ CT phantom (128 GiB, never in memory), a 1024³ one, or an NRRD file. See
