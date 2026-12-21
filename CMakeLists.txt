@@ -33,7 +33,7 @@ option(MVX_BUILD_PICKING     "Build MVX::Picking (not implemented yet)" OFF)
 option(MVX_BUILD_MEDICAL     "Build MVX::Medical (measurements; needs Imaging)"               ON)
 option(MVX_BUILD_ANNOTATION  "Build MVX::Annotation (points, lines, planes, text, gizmos... for surgical screens)" ON)
 option(MVX_ENABLE_NATIVE_VULKAN_INTEROP "Native Vulkan interop (not implemented yet)" OFF)
-option(MVX_ENABLE_DICOM      "DICOM adapter (not implemented yet)"      OFF)
+option(MVX_ENABLE_DICOM      "Build the DICOM series loader into MVX::Imaging (no dependencies)" ON)
 option(MVX_ENABLE_NIFTI      "Build the NIfTI loader into MVX::Imaging (no dependencies)"       ON)
 
 # Examples: Qt Quick examples (examples/qtquick) are built with MVX_BUILD_QTQUICK. The Qt-free windowed
