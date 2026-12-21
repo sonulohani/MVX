@@ -19,7 +19,7 @@ Environment inspected for this evaluation (2026-12-11, Windows 11):
 | Vulkan headers | `QRhiVulkanInitParams` only compiles when `<vulkan/vulkan.h>` is found | required for the Vulkan backend | SDK 1.4.x | Apache-2.0 | private to `Graphics` sources; public headers use `QRhi*` types only | `Vulkan::Headers` (CMake `FindVulkan`) |
 | EnTT | component storage | required (Scene) | 4.0.0 (tested) | MIT | public *include dependency* (header-only), never in public *signatures* | Custom sparse-set ECS: rejected (spec); flecs: C library + heavier |
 | Eigen | CPU math | **deferred** | – | MPL-2.0 | – | See [ADR-0010](adr/0010-medical-coordinate-conventions.md): `Core` ships a ~300-line double-precision math kit; an Eigen adapter can be added without API change |
-| DCMTK / ITK / VTK | DICOM / imaging | optional, future adapters only | – | various | never | Out of scope until `Imaging` exists |
+| DCMTK / ITK / VTK | DICOM / imaging | optional, future adapters only | – | various | never | Not used: the NRRD, NIfTI and uncompressed DICOM readers in `Imaging` are built in. Only compressed DICOM would justify one |
 
 ## How dependencies are acquired
 

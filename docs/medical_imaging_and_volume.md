@@ -4,13 +4,14 @@ Three modules, each usable without the next:
 
 | Module | Needs a GPU | Contents |
 |---|---|---|
-| `MVX::Imaging` | no | `PatientFrame` (LPS/RAS) and `convert`, `VolumeGeometry`, `ImageVolume`, `VolumeLibrary`, `WindowLevel`, phantoms, `loadNrrd` |
+| `MVX::Imaging` | no | `PatientFrame` (LPS/RAS) and `convert`, `VolumeGeometry`, `ImageVolume`, `VolumeLibrary`, `WindowLevel`, phantoms, `loadNrrd`, `loadNifti`, `loadDicomSeries` |
 | `MVX::Volume` | yes | `VolumeComponent`, `volumeExtractor()`, `VolumeRenderer` (DVR, MIP, slices), `TransferFunction`, `SlicePlane` |
 | `MVX::Medical` | no | distances, angles, polygon areas, planes, ROI statistics, intensity profiles, threshold volumes, landmarks |
 
 Options: `MVX_BUILD_IMAGING`, `MVX_BUILD_VOLUME` (needs Imaging), `MVX_BUILD_MEDICAL`
-(needs Imaging); all default to ON. Loaders for DICOM and NIfTI are not part of this
-phase: build an `ImageVolume` from decoded voxels. NRRD is the exception (below).
+(needs Imaging); all default to ON. `MVX_ENABLE_NIFTI` and `MVX_ENABLE_DICOM` (ON) build
+the NIfTI and DICOM loaders into Imaging. Together with NRRD they are described below;
+for any other format, build an `ImageVolume` from decoded voxels.
 
 ## Coordinates
 
@@ -49,6 +50,51 @@ implementation (CRC-32 and size are verified), so there is no zlib or ITK depend
 ITK's NRRD reader was the reference for the header semantics, but pulling in ITK for
 one file format would dominate the build. Not supported: bzip2/hex encodings, `data
 file` lists, data that is not three-dimensional.
+
+## NIfTI files
+
+`loadNifti(path)` / `readNifti(bytes)` (`<mvx/imaging/NiftiIo.hpp>`) read NIfTI-1 and
+NIfTI-2 single files, `.nii` or `.nii.gz` (gzip is detected from the content, with the
+same private decoder as NRRD). Both byte orders, every real scalar datatype, and
+`scl_slope` / `scl_inter` (carried as `rescaleSlope` / `rescaleIntercept`). Voxel types
+follow the NRRD rule: uint8, int16, uint16 and float32 stay, the rest are narrowed
+losslessly or become float32.
+
+Geometry uses the sform when `sform_code > 0`, otherwise the qform, otherwise plain
+`pixdim`; the world space is RAS+, so the volume is `PatientFrame::RAS`. Metre and micron
+units are converted to millimetres. The affine's columns become direction cosines and
+spacing; a sheared affine is rejected. Many NIfTI files are stored left-handed (a negative
+determinant, e.g. LAS storage), which `VolumeGeometry` does not allow. The loader reverses
+the first axis in that case, so every voxel keeps its patient position and only the memory
+order changes. A time series (4D) loads its first volume; `.hdr`/`.img` pairs, complex and
+RGB data are not supported.
+
+## DICOM series
+
+`loadDicomSeries(directory)` (`<mvx/imaging/DicomIo.hpp>`) assembles the image files of one
+series into a volume and returns it with a `DicomSeriesInfo` (UIDs, modality, description,
+series number, image count). `listDicomSeries(directory)` tells the series of a folder
+apart (a folder often holds several: localizer, scout, reformats); with more than one
+series present, `loadDicomSeries` fails until `DicomLoadOptions::seriesInstanceUid` picks
+one. `loadDicomFiles(paths)` takes an explicit file list, `recursive` descends into
+sub-folders. Files that are not DICOM images (a DICOMDIR, reports) are ignored whatever
+their name.
+
+Slices are ordered by their position along the normal of `ImageOrientationPatient`, never
+by file name or instance number, and the result is an LPS volume with the first slice at
+the origin. `RescaleSlope` / `RescaleIntercept` stay on the volume (CT keeps its Hounsfield
+mapping); if they differ between slices the volume is converted to float32 physical values.
+The reader refuses what it cannot represent instead of guessing: non-uniform slice spacing
+(more than 1% apart), two slices at one position, gantry tilt, different sizes, pixel
+formats or orientations within a series, multi-frame (enhanced) objects, colour images,
+MONOCHROME1, 32-bit pixels, and compressed transfer syntaxes (JPEG, JPEG 2000, RLE,
+deflate). The error names the file and the reason. Uncompressed implicit VR little endian,
+explicit VR little endian and the retired explicit VR big endian are supported; headers are
+parsed with a small built-in reader that skips sequences, and only the first part of each
+file is read while scanning a folder.
+
+Neither loader needs DCMTK, ITK or zlib, for the reason given under NRRD. A decoder for
+compressed DICOM would be the case for such a dependency; it is not built.
 
 ## Rendering
 
