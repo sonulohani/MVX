@@ -12,7 +12,8 @@
 // slice positions are all controls of the panel. In a slice view the mouse wheel scrolls the slice.
 // GLFW-only mode: Tab view, M DVR/MIP, P preset, S shading, C crosshair, [ ] level, - = width,
 // Up/Down scroll the slice, R reset.
-// Usage: mvx_native_nrrd_viewer [volume.nrrd]
+// Usage: mvx_native_nrrd_viewer [volume.nrrd | volume.nii | volume.nii.gz | dicom-directory]
+// Despite its name the viewer opens NRRD, NIfTI and DICOM (see examples/common/VolumeFile.hpp).
 
 #include <algorithm>
 #include <array>
@@ -22,7 +23,6 @@
 #include <string>
 #include <vector>
 
-#include <mvx/imaging/NrrdIo.hpp>
 #include <mvx/imaging/VolumeLibrary.hpp>
 #include <mvx/scene/Components.hpp>
 #include <mvx/volume/LineOverlay.hpp>
@@ -32,6 +32,7 @@
 #include <GLFW/glfw3.h>
 
 #include "NativeApp.hpp"
+#include "VolumeFile.hpp"
 
 using namespace mvx;
 using namespace mvx::examples;
@@ -149,12 +150,12 @@ public:
 
     bool load(const std::string& path)
     {
-        auto loaded = loadNrrd(path);
+        auto loaded = loadVolumeFile(path);
         if (!loaded) {
             m_error = path + ": " + loaded.error().message;
             return false;
         }
-        m_volume = std::move(loaded).value();
+        m_volume = loaded.value().volume;
         auto h = m_library->add(m_volume);
         if (!h) {
             m_error = h.error().message;
@@ -168,7 +169,9 @@ public:
         std::snprintf(buf, sizeof buf, "%d x %d x %d voxels, %.4g x %.4g x %.4g mm, %s, %.6g .. %.6g", int(g.dims[0]),
                       int(g.dims[1]), int(g.dims[2]), g.spacing.x, g.spacing.y, g.spacing.z, voxelTypeName(m_volume->type()),
                       m_volume->minValue(), m_volume->maxValue());
-        m_info = buf;
+        m_info = loaded.value().format + ": " + buf;
+        if (!loaded.value().note.empty())
+            m_info += "\n(" + loaded.value().note + ")";
         updateGeometryState();
         m_window = defaultWindow();
         populate();
@@ -501,8 +504,10 @@ private:
 
 int main(int argc, char** argv)
 {
-    NativeApp app({.title = "MVX NRRD volume viewer"});
-    if (const int rc = app.parseArgs(argc, argv, "  [volume.nrrd]   volume to show (default: examples/assets/sample_volume.nrrd)"); rc >= 0)
+    NativeApp app({.title = "MVX volume viewer (NRRD, NIfTI, DICOM)"});
+    if (const int rc = app.parseArgs(argc, argv,
+                                     "  [volume]   .nrrd, .nii, .nii.gz or a DICOM directory (default: examples/assets/sample_volume.nrrd)");
+        rc >= 0)
         return rc;
 
     auto library = std::make_shared<VolumeLibrary>();
@@ -515,6 +520,7 @@ int main(int argc, char** argv)
         return 1;
 
     Viewer viewer(app, library);
+    // the sample is NRRD; a loader error (e.g. an unsupported compressed DICOM) is shown in the panel
     const std::string path = app.positional().empty() ? std::string(MVX_EXAMPLE_ASSETS_DIR "/sample_volume.nrrd") : app.positional()[0];
     if (!viewer.load(path))
         std::fprintf(stderr, "load failed: %s\n", viewer.error().c_str());

@@ -4,11 +4,11 @@
 // This file is part of MVX and is licensed under the MIT License.
 // See the LICENSE file in the project root for the full license text.
 
-// Loads a NRRD volume (examples/assets/sample_volume.nrrd by default) and shows it four ways: a 3D view
+// Loads a volume (NRRD, NIfTI or a DICOM directory; examples/assets/sample_volume.nrrd by default) and shows it four ways: a 3D view
 // (direct volume rendering or MIP; left drag orbits, right drag pans, wheel zooms) and the axial, coronal
 // and sagittal slices with a shared crosshair. A slider under each slice view scrolls it (so does the mouse
 // wheel over it); further sliders set the window.
-// Usage: mvx_example_nrrd_viewer [volume.nrrd] [--grab out.png]
+// Usage: mvx_example_nrrd_viewer [volume.nrrd | volume.nii[.gz] | dicom-directory] [--grab out.png]
 //   --grab saves a screenshot once the volume is on screen and exits.
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>

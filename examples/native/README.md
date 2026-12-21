@@ -67,7 +67,7 @@ callback of `init()` runs for both engines and `engine(1)` returns the second on
 | `mvx_native_multi_view` | `examples/qtquick/multi_view` |
 | `mvx_native_csg_viewer` | `examples/qtquick/csg_viewer` |
 | `mvx_native_bone_picker` | `examples/qtquick/bone_picker` |
-| `mvx_native_nrrd_viewer` | `examples/qtquick/nrrd_viewer` (one view at a time instead of 2x2) |
+| `mvx_native_nrrd_viewer` | `examples/qtquick/nrrd_viewer` (one view at a time instead of 2x2); opens NRRD, NIfTI and DICOM directories |
 | `mvx_native_streaming_viewer` | `examples/qtquick/streaming_viewer` |
 | `mvx_native_transparency_viewer` | `examples/qtquick/transparency_viewer` (unified transparency, mesh-volume compositing, CSG picking) |
 | `mvx_native_abuffer_viewer` | `examples/qtquick/abuffer_viewer` (A-buffer OIT: nested shells, crossing plates, pool statistics, MSAA) |

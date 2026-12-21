@@ -8,7 +8,7 @@ import NrrdViewer 1.0
 Window {
     id: root
     width: 1500; height: 900; visible: true
-    title: "MVX NRRD volume viewer"
+    title: "MVX volume viewer (NRRD, NIfTI, DICOM)"
     color: "black"
 
     Session { id: volumeSession }

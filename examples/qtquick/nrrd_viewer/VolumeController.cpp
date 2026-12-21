@@ -12,7 +12,7 @@
 
 #include <QThread>
 
-#include <mvx/imaging/NrrdIo.hpp>
+#include "VolumeFile.hpp"
 #include <mvx/qtquick/OrbitCameraController.hpp>
 #include <mvx/volume/LineOverlay.hpp>
 #include <mvx/volume/VolumeItem.hpp>
@@ -178,16 +178,16 @@ void VolumeController::startLoading()
     emit stateChanged();
 
     struct Pending {
-        std::optional<Result<std::shared_ptr<const ImageVolume>>> result;
+        std::optional<Result<mvx::examples::LoadedVolume>> result;
     };
     auto pending = std::make_shared<Pending>();
     const std::string path = (m_source.isLocalFile() ? m_source.toLocalFile() : m_source.toString()).toUtf8().toStdString();
-    QThread* thread = QThread::create([pending, path] { pending->result.emplace(loadNrrd(path)); });
+    QThread* thread = QThread::create([pending, path] { pending->result.emplace(mvx::examples::loadVolumeFile(path)); });
     connect(thread, &QThread::finished, this, [this, pending, token] {
         if (token != m_loadToken)
             return; // superseded by a newer request
         if (pending->result && pending->result->ok())
-            volumeLoaded(std::move(*pending->result).value(), {});
+            volumeLoaded(pending->result->value().volume, {});
         else
             volumeLoaded(nullptr, pending->result ? QString::fromStdString(pending->result->error().message)
                                                   : QStringLiteral("loading failed"));
