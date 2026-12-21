@@ -1,0 +1,2 @@
+add_executable(mvx_example_volume_info main.cpp)
+target_link_libraries(mvx_example_volume_info PRIVATE mvx_example_volumefile mvx_warnings)
