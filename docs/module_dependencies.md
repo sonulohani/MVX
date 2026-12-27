@@ -4,7 +4,8 @@ The specification lists eleven modules. Several are not independently useful
 yet, so the first iteration keeps the *logical* separation (directories,
 namespaces, CMake targets) but only builds the modules the vertical slice needs.
 `QtQuick` is built optionally (`MVX_BUILD_QTQUICK`). `Imaging`, `Volume` and `Medical` are built by default
-(`MVX_BUILD_IMAGING`, `MVX_BUILD_VOLUME`, `MVX_BUILD_MEDICAL`), as is `Picking` (`MVX_BUILD_PICKING`;
+(`MVX_BUILD_IMAGING`, `MVX_BUILD_VOLUME`, `MVX_BUILD_MEDICAL`), as are `Segmentation` (`MVX_BUILD_SEGMENTATION`,
+needs `Volume`; `QtQuick` adds its label map types when it is there) and `Picking` (`MVX_BUILD_PICKING`;
 always built with `QtQuick`), see [picking_system.md](picking_system.md).
 
 ```mermaid
@@ -19,6 +20,7 @@ flowchart BT
     Csg["MVX::Csg"]
     Volume["MVX::Volume"]
     Picking["MVX::Picking"]
+    Segmentation["MVX::Segmentation"]
     Medical["MVX::Medical"]
     QtQuick["MVX::QtQuick (optional)"]
 
@@ -36,6 +38,10 @@ flowchart BT
     Annotation --> Geometry
     Volume --> Imaging
     Picking --> Engine
+    Segmentation --> Volume
+    Segmentation --> Imaging
+    Segmentation --> Rendering
+    QtQuick --> Segmentation
     Medical --> Imaging
     QtQuick --> Engine
     QtQuick --> Picking
@@ -57,6 +63,7 @@ flowchart BT
 | `MVX::Annotation` | Engine, Rendering, Geometry | Qt6::ShaderTools (build time) |
 | `MVX::Medical` | Imaging | – |
 | `MVX::Picking` | Engine | – |
+| `MVX::Segmentation` | Rendering, Imaging, Volume | glslc (build time) |
 
 Notes:
 

@@ -1,7 +1,7 @@
 # Picking
 
-GPU picking of everything MVX draws: meshes, CSG results, ray marched and sliced volumes, annotations and gizmos,
-and an application's own renderers. No path searches triangles on the CPU. Decision record:
+GPU picking of everything MVX draws: meshes, CSG results, ray marched and sliced volumes, segmentation label maps
+([segmentation_picking.md](segmentation_picking.md)), annotations and gizmos, and an application's own renderers. No path searches triangles on the CPU. Decision record:
 [ADR-0015](adr/0015-unified-picking.md).
 
 ## Architecture and module dependencies
@@ -13,6 +13,7 @@ and an application's own renderers. No path searches triangles on the CPU. Decis
 | `IRenderer::pickHits`, `pickTargets`, `pickMemoryBytes` | Rendering | renderer extension points |
 | `MeshPicker` | Rendering | ordinary meshes |
 | `VolumeRenderer`, `StreamingVolumeRenderer`, `CsgRenderer`, `AnnotationRenderer` | Volume, Csg, Annotation | their own picking |
+| `SegmentationRenderer` | Segmentation | label maps, in 3D and on slices |
 | `Engine::pick*` | Engine | asks every source, orders the hits |
 | `PickingSystem` | **Picking** (optional, `MVX_BUILD_PICKING`, on by default) | asynchronous requests |
 
@@ -64,7 +65,8 @@ picking.request(r, [](const mvx::PickResult& result) { ... });
 | Detail | Contents |
 |---|---|
 | `MeshPickDetail` | mesh handle, triangle index, nearest vertex, barycentrics, local position and normal, face normal |
-| `VolumePickDetail` | volume handle (or bricked handle), patient position (mm), continuous voxel coordinates, nearest index, stored and rescaled value (HU), pyramid level, the policy used |
+| `VolumePickDetail` | volume handle (or bricked handle), patient position (mm), continuous voxel coordinates, nearest index, stored and rescaled value (HU), pyramid level, the policy used; with `segmentation.annotateVolumeHits`, the `label` there |
+| `SegmentationPickDetail` | label map, label id and table entry, patient position, label and source voxels, image value, revisions, policy |
 | `CsgPickDetail` | base, tool, the entity whose mesh the surface is, class (original, cut, painted, paint interior) |
 | `AnnotationPickDetail` | part (stroke, surface, point, segment, gizmo handle), element index, screen distance |
 | `CustomPickDetail` | renderer id, element, `std::any` |
@@ -74,10 +76,12 @@ and version, latency, and GPU time where the device has timestamps.
 
 **Order** (`pickHitBefore`): gizmos, then overlays (on-top annotations, meshes without depth test), then the
 scene by distance. Among gizmos and overlays the higher `priority` (annotation draw order) wins, then the
-smaller screen distance. A mesh wins over another source at the same depth.
+smaller screen distance. A mesh wins over another source at the same depth, and a segmentation over the volume it
+overlays.
 
 **Multi-hit limits**: at most `kMaxPickHits` (64). Meshes give one hit per entity (not every surface layer of
-one mesh), volumes and annotation items one each, CSG one per base, a custom renderer whatever it returns.
+one mesh), volumes and annotation items one each, CSG one per base, segmentations one each (one per region with
+`SegmentationPickPolicy::AllRegions`), a custom renderer whatever it returns.
 
 ## Request lifecycle
 
@@ -113,7 +117,9 @@ closed window receives nothing.
 * `hoverPicking: true` → `hovered`, coalesced; also while dragging.
 * `pickTargets`, `cancelPick(id)`, `pickingStatistics()`.
 
-Volumes have no QML components yet; add them with `Session::setEngineSetup` and they are picked like any other.
+Label maps have `LabelVolume` and `SegmentationView` ([segmentation.md](segmentation.md#qt-quick)); their hits add
+`labelId`, `labelName`, `value` and the voxel fields to the QML maps. Image volumes have no QML components of their
+own; add them with `Session::setEngineSetup` and they are picked like any other.
 
 ## Custom renderers
 
@@ -124,6 +130,9 @@ Override on your `IRenderer`; nothing in MVX changes (worked example: `examples/
   resource is missing. Do not wait for the GPU. Capture by value.
 * `pickTargets()`: which `PickTargets` bit asks you (default `Custom`).
 * `pickMemoryBytes()`: for statistics.
+* `pickPostProcessor(request)`: returns a function that adds to the hits of other renderers after they are ordered.
+* Set `*request.unsupported` when something that was asked for cannot be picked at all: the request then fails with
+  that message instead of answering as if nothing were there.
 
 `PickTarget` gives an N x 1 target (one column per object, so one pass answers for all), `pickViewProjection`
 the matrix that makes the picked pixel fill a column, and `PickBufferPool` per-frame uniform buffers. Set the
@@ -149,7 +158,8 @@ pick passes run after the render graph, and only core Vulkan features are requir
 ## Policies
 
 * **What is pickable** is what is drawn: hidden entities, other layers (`PickOptions::layerMask`) and meshes with
-  zero opacity are not. Clip planes apply to meshes only, because only meshes are clipped when drawn.
+  zero opacity are not. Clip planes apply to meshes and segmentations, which are clipped when drawn, not to image
+  volumes.
 * **Transparency**: picking is geometric and therefore the same with sorted, weighted blended, depth peeled and
   A-buffer rendering. Blending has no single visible surface, so choose: `Any` (nearest surface, default),
   `SkipTranslucent` (meshes and CSG bases below `opaqueThreshold` are ignored), `PreferOpaque` (meshes: an opaque
@@ -206,7 +216,7 @@ is linear in the triangles rasterized (there is no GPU acceleration structure). 
   setting.
 * Mesh multi-hit gives one hit per entity.
 * A pick uses one sample at the pixel centre: on silhouettes it can differ from a multisampled image by a pixel.
-* Segmentation labels are not reported: MVX has no label maps yet.
+* Segmentation maps are not streamed ([segmentation.md](segmentation.md#limitations)).
 * Streamed volumes can only be picked where bricks are resident.
 * One pick tests at most 4096 annotation items; in a multi-hit query, meshes beyond the first 4096 share columns
   and can hide each other in the result list.
@@ -215,4 +225,4 @@ is linear in the triangles rasterized (there is no GPU acceleration structure). 
 
 `examples/native/picking_viewer` (meshes with triangle, barycentric and normal display, CT volume and MPR, CSG,
 annotations and gizmo, asynchronous hovering; `report` prints fixed picks), `examples/qtquick/picking_viewer`,
-`examples/custom_extension` (a custom renderer).
+`examples/custom_extension` (a custom renderer), and the `segmentation_viewer` examples.

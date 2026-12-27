@@ -24,6 +24,7 @@ libraries need **no Qt**.
 | --- | --- | --- |
 | `MVX_BUILD_GLFW` | OFF | GLFW ≥ 3.3 (fetched when `MVX_FETCH_DEPENDENCIES=ON`) |
 | `MVX_BUILD_IMGUI` | OFF | Dear ImGui sources (`MVX_IMGUI_DIR`, or fetched) |
+| `MVX_BUILD_SEGMENTATION` | ON | needs `MVX_BUILD_VOLUME` |
 | `MVX_BUILD_QTQUICK` | OFF | Qt ≥ 6.8 (`Core Gui GuiPrivate Qml Quick`) |
 | `MVX_BUILD_TESTS` | ON | Qt Test (tests are skipped with a warning if missing) |
 
@@ -46,8 +47,14 @@ environment).
 
 ## Picking
 
-GPU picking of meshes, volumes and MPR slices, CSG results, annotations and custom renderers, synchronous or
+GPU picking of meshes, volumes and MPR slices, segmentation labels, CSG results, annotations and custom renderers, synchronous or
 asynchronous (`MVX::Picking`): [docs/picking_system.md](docs/picking_system.md).
+
+## Segmentation
+
+8, 16 and 32-bit label maps with names, colours, visibility and pickability, drawn on MPR planes and in 3D and picked
+on the GPU (label id, patient position, voxel, HU), in C++ (`MVX::Segmentation`) and Qt Quick:
+[docs/segmentation.md](docs/segmentation.md), [docs/segmentation_picking.md](docs/segmentation_picking.md).
 
 ## Consuming
 

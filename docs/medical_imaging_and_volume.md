@@ -136,7 +136,8 @@ priority and opacity (`RenderPropertiesComponent`) apply. MSAA targets work.
   do not fit, use the streaming renderer: [volume_streaming.md](volume_streaming.md).
 * Ray steps are capped (about 3500 per ray), so very large volumes use a coarser
   step than requested.
-* No isosurface mode, no label maps, no multi-volume fusion yet.
+* No isosurface mode and no multi-volume fusion yet. Label maps are drawn and picked by `MVX::Segmentation`
+  ([segmentation.md](segmentation.md)).
 * No Qt Quick wrapper yet: use `Session::setEngineSetup` to add the renderer and
   create `VolumeComponent` entities in the session scene.
 

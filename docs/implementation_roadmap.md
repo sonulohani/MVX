@@ -16,6 +16,7 @@ work lands.
 | 7b | GPU CSG preview (`MVX::Csg`): cut/paint of a base by up to 15 tools per base, per-pixel fragment storage, Qt Quick `CSGVisualizer` | done (see [gpu_csg.md](gpu_csg.md)); CSG picking and surface coordinates done; no scene-wide OIT |
 | 7c | Visualization primitives (`MVX::Annotation`): point, line, polyline, plane, arrow, text, point cloud, scalar-field heat map, transform gizmo, orientation marker, measurement, crosshair; Qt Quick wrappers; native and Qt examples | done (see [annotations.md](annotations.md)) |
 | 8 | Profiling hooks, budgets and eviction, pipeline cache, pooling, async uploads, benchmarks, packaging, API freeze | done (see [resource_management.md](resource_management.md) and [api_stability.md](api_stability.md)); see the list below for what remains |
+| 9 | Segmentation (`MVX::Segmentation`): 8/16/32-bit label maps, slice and 3D rendering, GPU label picking, Qt Quick `LabelVolume` / `SegmentationView` | done (see [segmentation.md](segmentation.md) and [segmentation_picking.md](segmentation_picking.md)); not streamed |
 
 ## Hardening tracks
 
@@ -28,7 +29,7 @@ work lands.
 * `SceneExtractor` extracts incrementally (see ADR-0004): the engine feeds it the scene's change
   set and only changed entities and their subtrees are redone. Whole-scene extractors (CSG) still run
   on every extraction.
-* MSAA and weighted blended OIT (and depth peeling) are mutually exclusive (they fall back to sorted blending on a multisampled target); the A-buffer works with MSAA. Picking covers meshes, CSG, volumes, annotations and custom renderers, also inside host frames; see the limitations in [picking_system.md](picking_system.md).
+* MSAA and weighted blended OIT (and depth peeling) are mutually exclusive (they fall back to sorted blending on a multisampled target); the A-buffer works with MSAA. Picking covers meshes, CSG, volumes, label maps, annotations and custom renderers, also inside host frames; see the limitations in [picking_system.md](picking_system.md).
 * Built in: `OpaquePass`, `TransparentPass` (alpha-blended meshes, back to front)
   and `MeshRenderer`. No volume or compute pass is provided yet (the
   graph supports them). Only the view colour/depth attachments can be bound by
