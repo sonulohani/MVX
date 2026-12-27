@@ -178,6 +178,7 @@ VkFormat toVkFormat(Texture::Format f, const Device::Impl& dev)
         return f == Texture::D24 ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_D32_SFLOAT_S8_UINT;   // many AMD GPUs lack D24
     }
     case Texture::D32F: return VK_FORMAT_D32_SFLOAT;
+    case Texture::RGBA32UI: return VK_FORMAT_R32G32B32A32_UINT;
     default: return VK_FORMAT_UNDEFINED;
     }
 }
@@ -232,7 +233,8 @@ int Texture::bytesPerPixel(Format f) noexcept
     case D24S8:
     case D32F: return 4;
     case RGBA16F: return 8;
-    case RGBA32F: return 16;
+    case RGBA32F:
+    case RGBA32UI: return 16;
     default: return 0;
     }
 }
@@ -444,8 +446,70 @@ VkPipelineLayout Device::Impl::getPipelineLayout(VkDescriptorSetLayout setLayout
     return layout;
 }
 
+bool Device::Impl::acquireReadback(VkDeviceSize size, ReadbackPending& out)
+{
+    // Round up so that the small readbacks of picking share buffers.
+    VkDeviceSize capacity = 256;
+    while (capacity < size)
+        capacity *= 2;
+    for (auto it = readbackPool.begin(); it != readbackPool.end(); ++it) {
+        if (it->first == capacity) {
+            out.buffer = it->second;
+            out.capacity = capacity;
+            readbackPooledBytes -= capacity;
+            readbackPool.erase(it);
+            return true;
+        }
+    }
+    if (!createBuffer(capacity, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, out.buffer))
+        return false;
+    out.capacity = capacity;
+    return true;
+}
+
+void Device::Impl::releaseReadback(ReadbackPending& p)
+{
+    if (!p.buffer.buffer)
+        return;
+    if (readbackPooledBytes + p.capacity <= kReadbackPoolLimit) {
+        readbackPool.emplace_back(p.capacity, p.buffer);
+        readbackPooledBytes += p.capacity;
+        p.buffer = {};
+    } else {
+        destroyBufferNow(p.buffer);
+    }
+}
+
+void Device::Impl::clearReadbackPool()
+{
+    for (auto& [capacity, buffer] : readbackPool)
+        destroyBufferNow(buffer);
+    readbackPool.clear();
+    readbackPooledBytes = 0;
+}
+
 void Device::Impl::completeReadbacks(FrameSlot& slot)
 {
+    // Timers first: a readback callback may look at the time the work took.
+    std::vector<TimerPending> timers;
+    timers.swap(slot.timers);
+    for (auto& t : timers) {
+        std::uint64_t ticks[2]{};
+        const bool ok = !lost && vkGetQueryPoolResults(device, slot.queries, t.firstQuery, 2, sizeof(ticks), ticks,
+                                                       sizeof(std::uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS;
+        t.result->data.clear();
+        if (ok) {
+            const double ns = static_cast<double>(ticks[1] - ticks[0]) * static_cast<double>(props.limits.timestampPeriod);
+            t.result->data.resize(sizeof(double));
+            std::memcpy(t.result->data.data(), &ns, sizeof(double));
+        }
+        if (t.result->completed) {
+            auto done = std::move(t.result->completed);
+            done();
+        }
+    }
+    slot.queriesUsed = 0;
+
     // Move out first: callbacks may enqueue further work.
     std::vector<ReadbackPending> pending;
     pending.swap(slot.readbacks);
@@ -453,11 +517,11 @@ void Device::Impl::completeReadbacks(FrameSlot& slot)
         if (rb.result) {
             rb.result->format = rb.format;
             rb.result->pixelSize = rb.pixelSize;
-            rb.result->data.resize(rb.byteSize);
-            if (rb.buffer.mem.mapped)
+            rb.result->data.resize(lost ? 0 : rb.byteSize);
+            if (rb.buffer.mem.mapped && !lost)
                 std::memcpy(rb.result->data.data(), static_cast<const char*>(rb.buffer.mem.mapped) + rb.srcOffset, rb.byteSize);
         }
-        destroyBufferNow(rb.buffer);
+        releaseReadback(rb);
         if (rb.result && rb.result->completed) {
             // Callbacks commonly delete their ReadbackResult (and so themselves): run a moved-out copy.
             auto done = std::move(rb.result->completed);
@@ -485,6 +549,7 @@ bool Device::Impl::waitSlot(FrameSlot& slot)
         return true;
     const VkResult r = vkWaitForFences(device, 1, &slot.fence, VK_TRUE, UINT64_MAX);
     slot.submitted = false;
+    lost = lost || r == VK_ERROR_DEVICE_LOST;
     return r == VK_SUCCESS;
 }
 
@@ -541,7 +606,10 @@ void Device::Impl::destroyAll()
     cb.reset();
     releaseAllRetired();
     clearStagingPool();   // after the retired lists: they hand their staging buffers back to the pool
+    clearReadbackPool();
     for (auto& s : slots) {
+        if (s.queries)
+            vkDestroyQueryPool(device, s.queries, nullptr);
         if (s.pool)
             vkDestroyCommandPool(device, s.pool, nullptr);
         if (s.fence)
@@ -653,8 +721,9 @@ Device::ResourceStats Device::resourceStats() const
     std::lock_guard lock(d->retireMutex);
     for (const auto& s : d->slots) {
         st.pendingRetired += s.retired.size();
-        st.pendingReadbacks += s.readbacks.size();
+        st.pendingReadbacks += s.readbacks.size() + s.timers.size();
     }
+    st.readbackPoolBytes = d->readbackPooledBytes;
     return st;
 }
 
@@ -1119,6 +1188,45 @@ Device::FrameOpResult Device::endOffscreenFrame()
         return FrameOpDeviceLost;
     d->completeReadbacks(s);
     return FrameOpSuccess;
+}
+
+Device::FrameOpResult Device::submitOffscreenFrame()
+{
+    if (!d->inFrame || d->frameKind != Impl::FrameKind::Offscreen)
+        return FrameOpError;
+    FrameSlot& s = d->slots[d->currentSlot];
+    d->inFrame = false;
+    d->frameKind = Impl::FrameKind::None;
+    if (vkEndCommandBuffer(s.cmd) != VK_SUCCESS)
+        return FrameOpError;
+    s.submission = ++d->submissionCounter;
+    if (!submitAndWait(*d, s, s.cmd, false)) {
+        d->lost = true;
+        d->completeReadbacks(s);   // nothing was submitted: fail what was recorded
+        return FrameOpDeviceLost;
+    }
+    return FrameOpSuccess;
+}
+
+std::size_t Device::pollReadbacks()
+{
+    if (d->inFrame)
+        return 0;
+    std::vector<FrameSlot*> pending;
+    for (auto& s : d->slots)
+        if (s.submitted && (!s.readbacks.empty() || !s.timers.empty()))
+            pending.push_back(&s);
+    std::sort(pending.begin(), pending.end(), [](const FrameSlot* a, const FrameSlot* b) { return a->submission < b->submission; });
+    std::size_t completed = 0;
+    for (FrameSlot* s : pending) {
+        const VkResult r = vkGetFenceStatus(d->device, s->fence);
+        if (r == VK_NOT_READY)
+            break;   // later submissions finish later
+        d->lost = d->lost || r == VK_ERROR_DEVICE_LOST;
+        completed += s->readbacks.size() + s->timers.size();
+        d->completeReadbacks(*s);
+    }
+    return completed;
 }
 
 Device::FrameOpResult Device::beginHostedFrame(void* vkCommandBuffer, CommandBuffer** out, const void* viewId)

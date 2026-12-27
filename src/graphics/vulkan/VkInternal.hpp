@@ -54,6 +54,12 @@ struct ReadbackPending {
     Texture::Format format = Texture::UnknownFormat;
     Size pixelSize;
     ReadbackResult* result = nullptr;
+    VkDeviceSize capacity = 0;        ///< size of `buffer`, for the readback pool
+};
+
+struct TimerPending {
+    std::uint32_t firstQuery = 0;
+    ReadbackResult* result = nullptr;
 };
 
 struct FrameSlot {
@@ -63,6 +69,10 @@ struct FrameSlot {
     bool submitted = false;                              ///< fence is (or was) in flight
     std::vector<std::function<void()>> retired;          ///< destroy callbacks, run once the slot is known idle
     std::vector<ReadbackPending> readbacks;
+    VkQueryPool queries = VK_NULL_HANDLE;                ///< timestamp queries, created on first use
+    std::uint32_t queriesUsed = 0;
+    std::vector<TimerPending> timers;
+    std::uint64_t submission = 0;                        ///< order of submitOffscreenFrame() submissions
 };
 
 // ----------------------------------------------------------------- Impl types --
@@ -189,6 +199,8 @@ struct CommandBuffer::Impl {
     GraphicsPipeline* curPipeline = nullptr;
     ShaderResourceBindings* curSrb = nullptr;
 
+    std::uint32_t timerQuery = 0;   ///< first query of the open timer
+
     // compute pass (recorded immediately)
     bool inCompute = false;
     ComputePipeline* curCompute = nullptr;
@@ -244,6 +256,7 @@ struct Device::Impl {
     SwapChain* activeSwap = nullptr;
     bool debugMarkers = false;
     bool validationActive = false;
+    bool lost = false;   ///< VK_ERROR_DEVICE_LOST was seen: readbacks complete empty
     std::function<void(int, const std::string&)> messageCallback;
     std::function<void()> lockQueue, unlockQueue;
 
@@ -292,6 +305,16 @@ struct Device::Impl {
     void clearStagingPool();
     std::uint64_t pipelineCacheLoadedBytes = 0;
     bool savePipelineCache();
+
+    // readback buffers kept for reuse (render thread only)
+    static constexpr std::uint32_t kTimerQueries = 128;   ///< per frame slot, two per timer
+    static constexpr VkDeviceSize kReadbackPoolLimit = 32ull << 20;
+    std::vector<std::pair<VkDeviceSize, BufferAlloc>> readbackPool;
+    VkDeviceSize readbackPooledBytes = 0;
+    std::uint64_t submissionCounter = 0;
+    bool acquireReadback(VkDeviceSize size, ReadbackPending& out);
+    void releaseReadback(ReadbackPending& p);
+    void clearReadbackPool();
 
     // live resources (for orphaning on device destruction)
     std::unordered_set<Resource*> resources;

@@ -148,6 +148,7 @@ public:
         D24,
         D24S8,
         D32F,
+        RGBA32UI,   ///< four unsigned 32-bit integers (identifiers in pick targets; not filterable, no blending)
     };
     enum Flag {
         RenderTarget = 1 << 0,
@@ -185,7 +186,7 @@ public:
     /// object was recreated or replaced, which a raw pointer cannot (addresses get reused).
     [[nodiscard]] std::uint64_t serial() const noexcept { return m_serial; }
 
-    [[nodiscard]] static bool isDepthFormat(Format f) noexcept { return f >= D16; }
+    [[nodiscard]] static bool isDepthFormat(Format f) noexcept { return f >= D16 && f <= D32F; }
     [[nodiscard]] static int bytesPerPixel(Format f) noexcept;
 
     struct Impl;
@@ -672,6 +673,13 @@ public:
     /// Executes `batch` outside any pass.
     void resourceUpdate(ResourceUpdateBatch* batch);
 
+    /// GPU timer around the commands recorded between the two calls (both outside any pass, not nested).
+    /// beginTimer() returns false when the device has no timestamps or the frame's timers are used up; then
+    /// endTimer() must not be called. `result` completes like a readback, with one double (nanoseconds) in
+    /// `data` (empty when the device was lost). `result` must stay alive until result->completed runs.
+    [[nodiscard]] bool beginTimer();
+    void endTimer(ReadbackResult* result);
+
     void beginComputePass(ResourceUpdateBatch* updates = nullptr);
     void endComputePass(ResourceUpdateBatch* updates = nullptr);
     void setComputePipeline(ComputePipeline* ps);
@@ -797,6 +805,13 @@ public:
     /// (readback callbacks run inside it). Owned and adopted devices need a queue.
     FrameOpResult beginOffscreenFrame(CommandBuffer** cb);
     FrameOpResult endOffscreenFrame();
+    /// Like endOffscreenFrame() but returns at once, without waiting for the GPU. Readback callbacks then run from
+    /// pollReadbacks() (or, at the latest, when the frame slot is reused, on the next begin*Frame call).
+    FrameOpResult submitOffscreenFrame();
+    /// Runs the callbacks of the readbacks of submitted frames the GPU has finished, oldest first, without
+    /// waiting. Hosted frames are not covered (MVX has no fence for them; see beginHostedFrame). A lost device
+    /// completes them with empty data. Returns the number of callbacks run. Call outside a frame.
+    std::size_t pollReadbacks();
 
     /// Frame recorded into a host's VkCommandBuffer (outside any render pass). MVX never submits it.
     /// Readbacks complete (and retired resources are freed) once `hostFramesInFlight + 1` more host frames began.
@@ -821,6 +836,7 @@ public:
         std::size_t liveResources = 0;      ///< Resource objects created by this device and not yet deleted
         std::size_t pendingRetired = 0;     ///< destroyed objects still waiting for their frames to complete
         std::size_t pendingReadbacks = 0;   ///< readbacks not yet completed
+        std::uint64_t readbackPoolBytes = 0; ///< host-visible readback buffers kept for reuse
     };
     [[nodiscard]] ResourceStats resourceStats() const;
     /// Number of frame slots advanced so far (any kind). Views that join an open host frame do not advance it.

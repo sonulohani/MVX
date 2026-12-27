@@ -248,6 +248,7 @@ void executeBatch(Device::Impl& dv, VkCommandBuffer cmd, ResourceUpdateBatch* ba
             BufferAlloc buf;
             std::uint32_t bytes;
             ReadbackResult* result;
+            VkDeviceSize capacity = 0;
         };
         std::vector<TexRead> reads;
         BarrierBatch bb;
@@ -259,8 +260,11 @@ void executeBatch(Device::Impl& dv, VkCommandBuffer cmd, ResourceUpdateBatch* ba
                                         static_cast<std::uint32_t>(t->pixelSize().height()) *
                                         static_cast<std::uint32_t>(Texture::bytesPerPixel(t->format()));
             TexRead tr{t, t->impl()->layout, {}, bytes, r.result};
-            if (!dv.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, tr.buf))
+            ReadbackPending pooled;
+            if (!dv.acquireReadback(bytes, pooled))
                 continue;
+            tr.buf = pooled.buffer;
+            tr.capacity = pooled.capacity;
             bb.transition(*t->impl(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             reads.push_back(tr);
         }
@@ -276,6 +280,7 @@ void executeBatch(Device::Impl& dv, VkCommandBuffer cmd, ResourceUpdateBatch* ba
                 back.transition(*tr.tex->impl(), tr.prev);
             ReadbackPending p;
             p.buffer = tr.buf;
+            p.capacity = tr.capacity;
             p.byteSize = tr.bytes;
             p.format = tr.tex->format();
             p.pixelSize = tr.tex->pixelSize();
@@ -286,7 +291,7 @@ void executeBatch(Device::Impl& dv, VkCommandBuffer cmd, ResourceUpdateBatch* ba
             if (!r.buffer->impl()->alloc.buffer)
                 continue;
             ReadbackPending p;
-            if (!dv.createBuffer(r.size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, p.buffer))
+            if (!dv.acquireReadback(r.size, p))
                 continue;
             const VkBufferCopy region{slotOffset(dv, *r.buffer) + r.offset, 0, r.size};
             vkCmdCopyBuffer(cmd, r.buffer->impl()->alloc.buffer, p.buffer.buffer, 1, &region);
@@ -295,6 +300,9 @@ void executeBatch(Device::Impl& dv, VkCommandBuffer cmd, ResourceUpdateBatch* ba
             slot.readbacks.push_back(p);
         }
         back.flush(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+        // the copies must be visible to the host when the frame's fence signals
+        memoryBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                      VK_ACCESS_HOST_READ_BIT);
     }
 
     batch->release();
@@ -310,6 +318,38 @@ CommandBuffer::CommandBuffer(Device* dev) : d(std::make_unique<Impl>())
 CommandBuffer::~CommandBuffer() = default;
 
 bool CommandBuffer::inPass() const noexcept { return d->inPass; }
+
+bool CommandBuffer::beginTimer()
+{
+    Device::Impl& dv = *d->dev;
+    if (d->inPass || !dv.inFrame || !dv.props.limits.timestampComputeAndGraphics)
+        return false;
+    FrameSlot& slot = dv.slots[dv.currentSlot];
+    if (slot.queriesUsed + 2 > Device::Impl::kTimerQueries)
+        return false;
+    if (!slot.queries) {
+        VkQueryPoolCreateInfo ci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        ci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        ci.queryCount = Device::Impl::kTimerQueries;
+        if (vkCreateQueryPool(dv.device, &ci, nullptr, &slot.queries) != VK_SUCCESS)
+            return false;
+    }
+    d->timerQuery = slot.queriesUsed;
+    slot.queriesUsed += 2;
+    vkCmdResetQueryPool(d->cmd, slot.queries, d->timerQuery, 2);
+    vkCmdWriteTimestamp(d->cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, slot.queries, d->timerQuery);
+    return true;
+}
+
+void CommandBuffer::endTimer(ReadbackResult* result)
+{
+    Device::Impl& dv = *d->dev;
+    if (d->inPass || !dv.inFrame || !result)
+        return;
+    FrameSlot& slot = dv.slots[dv.currentSlot];
+    vkCmdWriteTimestamp(d->cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot.queries, d->timerQuery + 1);
+    slot.timers.push_back({d->timerQuery, result});
+}
 
 void CommandBuffer::resourceUpdate(ResourceUpdateBatch* batch)
 {
