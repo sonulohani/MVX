@@ -1,1 +1,10 @@
 mvx_add_test(tst_label_volume SOURCES tst_label_volume.cpp LINK MVX::Segmentation)
+function(mvx_add_segmentation_gpu_test name)
+    mvx_add_test(${name} GPU SOURCES ${name}.cpp LINK MVX::Segmentation MVX::Engine MVX::Picking)
+    target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../common
+                                               ${CMAKE_CURRENT_SOURCE_DIR}/../picking)
+endfunction()
+if(TARGET MVX::Picking)
+    mvx_add_segmentation_gpu_test(tst_segmentation_picking)
+endif()
+mvx_add_segmentation_gpu_test(tst_segmentation_render)
