@@ -2,6 +2,7 @@
 #     BASE <dir>
 #     FILES <glsl files...>
 #     [DEFINES <NAME[=VALUE]...>]
+#     [DEPENDS <files...>]        # further included files
 #     [OUTPUT <name>])
 #
 # Compiles GLSL (.vert/.frag/.comp) to SPIR-V with glslc and embeds the result in
@@ -30,7 +31,7 @@ set(MVX_EMBED_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/EmbedSpirv.cmake")
 get_filename_component(MVX_SHADER_COMMON_DIR "${CMAKE_CURRENT_LIST_DIR}/../shaders/common" ABSOLUTE)
 
 function(mvx_add_shaders target)
-    cmake_parse_arguments(ARG "" "ID;BASE;OUTPUT" "FILES;DEFINES" ${ARGN})
+    cmake_parse_arguments(ARG "" "ID;BASE;OUTPUT" "FILES;DEFINES;DEPENDS" ${ARGN})
     if(NOT ARG_ID OR NOT ARG_FILES)
         message(FATAL_ERROR "mvx_add_shaders: ID and FILES are required")
     endif()
@@ -61,7 +62,7 @@ function(mvx_add_shaders target)
             OUTPUT "${spv}"
             COMMAND ${CMAKE_COMMAND} -E make_directory "${out_dir}"
             COMMAND "${MVX_GLSLC}" --target-env=vulkan1.0 -O -I "${MVX_SHADER_COMMON_DIR}" ${define_args} "${abs}" -o "${spv}"
-            DEPENDS "${abs}" ${include_files}
+            DEPENDS "${abs}" ${include_files} ${ARG_DEPENDS}
             COMMENT "glslc ${name}"
             VERBATIM)
         list(APPEND spv_files "${spv}")
