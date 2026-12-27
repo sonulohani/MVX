@@ -38,6 +38,7 @@ struct BufferTag {};
 struct ShaderTag {};
 struct PipelineTag {};
 struct RenderTargetTag {};
+struct LabelVolumeTag {};
 
 using MeshHandle = Handle<MeshTag>;
 using VolumeHandle = Handle<VolumeTag>;
@@ -48,6 +49,7 @@ using BufferHandle = Handle<BufferTag>;
 using ShaderHandle = Handle<ShaderTag>;
 using PipelineHandle = Handle<PipelineTag>;
 using RenderTargetHandle = Handle<RenderTargetTag>;
+using LabelVolumeHandle = Handle<LabelVolumeTag>;
 
 } // namespace mvx
 
