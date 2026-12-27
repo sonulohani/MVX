@@ -812,6 +812,8 @@ public:
     /// waiting. Hosted frames are not covered (MVX has no fence for them; see beginHostedFrame). A lost device
     /// completes them with empty data. Returns the number of callbacks run. Call outside a frame.
     std::size_t pollReadbacks();
+    /// True when the next begin*Frame call will not have to wait for the GPU.
+    [[nodiscard]] bool nextFrameReady() const;
 
     /// Frame recorded into a host's VkCommandBuffer (outside any render pass). MVX never submits it.
     /// Readbacks complete (and retired resources are freed) once `hostFramesInFlight + 1` more host frames began.

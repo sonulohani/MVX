@@ -5,7 +5,7 @@
 
 set(_mvx_api_modules
     annotation:Annotation core:Core csg:Csg engine:Engine geometry:Geometry glfw:Glfw graphics:Graphics
-    imaging:Imaging imgui:ImGui medical:Medical qtquick:QtQuick rendering:Rendering scene:Scene volume:Volume)
+    imaging:Imaging imgui:ImGui medical:Medical picking:Picking qtquick:QtQuick rendering:Rendering scene:Scene volume:Volume)
 
 foreach(_entry IN LISTS _mvx_api_modules)
     string(REPLACE ":" ";" _parts "${_entry}")

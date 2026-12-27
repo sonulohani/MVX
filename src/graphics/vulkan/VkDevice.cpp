@@ -1229,6 +1229,14 @@ std::size_t Device::pollReadbacks()
     return completed;
 }
 
+bool Device::nextFrameReady() const
+{
+    if (d->slots.empty())
+        return false;
+    const FrameSlot& s = d->slots[static_cast<std::size_t>(d->frameCounter % d->slots.size())];
+    return !s.submitted || vkGetFenceStatus(d->device, s.fence) != VK_NOT_READY;
+}
+
 Device::FrameOpResult Device::beginHostedFrame(void* vkCommandBuffer, CommandBuffer** out, const void* viewId)
 {
     if (d->inFrame || !vkCommandBuffer)

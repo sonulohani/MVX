@@ -23,13 +23,12 @@ option(MVX_INSTALL           "Generate install/export rules"
 
 # Vulkan is the only backend and MVX does not depend on Qt. Qt Quick support is an optional
 # integration module; GLFW support and the Dear ImGui helpers are optional too.
-# PICKING is reserved for a later phase: it is accepted so presets stay stable but builds nothing yet.
 option(MVX_BUILD_QTQUICK     "Build MVX::QtQuick (Qt Quick integration; needs Qt Quick)" OFF)
 option(MVX_BUILD_GLFW        "Build MVX::Glfw (window + swap chain + input helpers on top of GLFW)" OFF)
 option(MVX_BUILD_IMGUI       "Build MVX::ImGui (helpers to show MVX views inside Dear ImGui)" OFF)
 option(MVX_BUILD_IMAGING     "Build MVX::Imaging (image volumes, coordinate frames, CPU only)" ON)
 option(MVX_BUILD_VOLUME      "Build MVX::Volume (GPU volume rendering; needs Imaging)"         ON)
-option(MVX_BUILD_PICKING     "Build MVX::Picking (not implemented yet)" OFF)
+option(MVX_BUILD_PICKING     "Build MVX::Picking (asynchronous picking requests on top of the engine)" ON)
 option(MVX_BUILD_MEDICAL     "Build MVX::Medical (measurements; needs Imaging)"               ON)
 option(MVX_BUILD_ANNOTATION  "Build MVX::Annotation (points, lines, planes, text, gizmos... for surgical screens)" ON)
 option(MVX_ENABLE_NATIVE_VULKAN_INTEROP "Native Vulkan interop (not implemented yet)" OFF)
@@ -59,11 +58,6 @@ endif()
 if(MVX_BUILD_MEDICAL AND NOT MVX_BUILD_IMAGING)
     message(FATAL_ERROR "MVX_BUILD_MEDICAL requires MVX_BUILD_IMAGING")
 endif()
-foreach(_opt PICKING)
-    if(MVX_BUILD_${_opt})
-        message(FATAL_ERROR "MVX_BUILD_${_opt} is not implemented yet (see docs/implementation_roadmap.md)")
-    endif()
-endforeach()
 foreach(_opt ENABLE_NATIVE_VULKAN_INTEROP)
     if(MVX_${_opt})
         message(FATAL_ERROR "MVX_${_opt} is not implemented yet (see docs/implementation_roadmap.md)")

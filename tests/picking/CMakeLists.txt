@@ -4,3 +4,4 @@ function(mvx_add_picking_test name)
 endfunction()
 
 mvx_add_picking_test(tst_mesh_picking MVX::Engine)
+mvx_add_picking_test(tst_picking_system MVX::Picking Vulkan::Vulkan)

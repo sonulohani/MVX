@@ -161,6 +161,9 @@ public:
     /// GPU memory held for picking (targets and uniform buffers of the mesh picker and the renderers).
     [[nodiscard]] std::uint64_t pickMemoryBytes() const noexcept;
 
+    /// Expires when the engine is destroyed (for helpers that keep a reference to it, such as PickingSystem).
+    [[nodiscard]] std::weak_ptr<const void> lifetime() const noexcept { return m_lifetime; }
+
     /// Releases GPU state (renderers, mesh cache) without touching CPU assets;
     /// call before the graphics device goes away or is recreated.
     void releaseGpuResources();
@@ -210,6 +213,7 @@ private:
     bool m_graphJustCompiled = false;
 
     std::uint64_t m_frameIndex = 0;
+    std::shared_ptr<const void> m_lifetime = std::make_shared<char>('\0');
 };
 
 } // namespace mvx
