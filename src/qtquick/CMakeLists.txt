@@ -11,3 +11,10 @@ mvx_add_module(QtQuick
     PUBLIC_LINK MVX::Engine MVX::Picking MVX::Csg MVX::Annotation Qt6::Quick Qt6::Qml Qt6::Gui
     PRIVATE_LINK Qt6::GuiPrivate)
 set_target_properties(mvx_qtquick PROPERTIES AUTOMOC ON)
+
+# LabelVolume and SegmentationView, when segmentation is built.
+if(TARGET mvx_segmentation)
+    target_sources(mvx_qtquick PRIVATE SegmentationViews.cpp ${PROJECT_SOURCE_DIR}/include/mvx/qtquick/SegmentationViews.hpp)
+    target_link_libraries(mvx_qtquick PUBLIC MVX::Segmentation)
+    target_compile_definitions(mvx_qtquick PUBLIC MVX_QTQUICK_HAS_SEGMENTATION=1)
+endif()

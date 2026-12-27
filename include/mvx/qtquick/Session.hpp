@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <vector>
 
 #include <QObject>
 
@@ -57,6 +58,10 @@ public:
     [[nodiscard]] EngineConfig engineConfig() const;
     void setEngineSetup(EngineSetup setup);
     [[nodiscard]] EngineSetup engineSetup() const;
+    /// Like setEngineSetup(), but adds to what is there: components (for example LabelVolume) register their
+    /// renderers this way without replacing the application's setup. Extensions run after it.
+    void addEngineExtension(EngineSetup extension);
+    [[nodiscard]] std::vector<EngineSetup> engineExtensions() const;
 
     /// Call after mutating the scene so every view re-renders.
     void notifyChanged();
@@ -74,6 +79,7 @@ private:
     mutable std::mutex m_mutex; // guards the two render-thread-visible settings below
     EngineConfig m_engineConfig;
     EngineSetup m_engineSetup;
+    std::vector<EngineSetup> m_engineExtensions;
 };
 
 } // namespace mvx::qtquick

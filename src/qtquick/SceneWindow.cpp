@@ -22,6 +22,8 @@
 #include <mvx/graphics/rhi/Native.hpp>
 #include <mvx/qtquick/OrbitCameraController.hpp>
 #include <mvx/csg/CsgRenderer.hpp>
+#include <QColor>
+
 #include <mvx/picking/PickingSystem.hpp>
 #include <mvx/rendering/MeshRenderer.hpp>
 
@@ -47,6 +49,25 @@ QVariantMap toMap(const PickHit& h)
         m.insert("voxelIndex", QVariantList{d->index[0], d->index[1], d->index[2]});
         m.insert("storedValue", d->storedValue);
         m.insert("value", d->value);
+        if (d->label) {
+            m.insert("labelId", d->label->labelId);
+            m.insert("labelName", QString::fromStdString(d->label->name));
+        }
+    } else if (const auto* d = h.as<SegmentationPickDetail>()) {
+        m.insert("labelId", d->labelId);
+        m.insert("previousLabelId", d->previousLabelId);
+        m.insert("labelName", QString::fromStdString(d->name));
+        m.insert("labelColor", QColor::fromRgbF(d->color.x, d->color.y, d->color.z));
+        m.insert("labelOpacity", d->opacity);
+        m.insert("patientPosition", vec(d->patientPosition));
+        m.insert("voxel", vec(d->voxel));
+        m.insert("voxelIndex", QVariantList{d->voxelIndex[0], d->voxelIndex[1], d->voxelIndex[2]});
+        m.insert("revision", qulonglong(d->revision));
+        if (d->sourceImageValue)
+            m.insert("value", *d->sourceImageValue);
+        if (d->sourceVoxelIndex)
+            m.insert("sourceVoxelIndex",
+                     QVariantList{(*d->sourceVoxelIndex)[0], (*d->sourceVoxelIndex)[1], (*d->sourceVoxelIndex)[2]});
     } else if (const auto* d = h.as<CsgPickDetail>()) {
         m.insert("surfaceClass", int(d->surfaceClass));
     } else if (const auto* d = h.as<AnnotationPickDetail>()) {
@@ -99,6 +120,10 @@ protected:
             return;
         }
         m_camera = m_session->camera();
+        m_layerMask = 0xFFFFFFFFu;
+        view->configureView(m_camera, m_layerMask);
+        m_query = PickQuery{};
+        view->configurePick(m_query);
         if (!m_engine)
             ensureEngine();
         if (m_engine) {
@@ -169,7 +194,9 @@ protected:
         m_wrapped->setNativeLayout(colorTexture()->nativeTexture().layout);
 
         RenderTargetInfo info = RenderTargetInfo::fromOffscreen(*m_target);
-        auto result = m_engine->renderHosted(m_snapshot, m_camera, info, cb);
+        RenderOptions options;
+        options.layerMask = m_layerMask;
+        auto result = m_engine->renderHosted(m_snapshot, m_camera, info, cb, options);
         if (result) {
             ++m_frames;
             if (result.value().redrawRequested) // streaming work in flight: keep frames coming until it settles
@@ -208,6 +235,8 @@ private:
                 req.kind == PickRequest::Kind::Legacy ? mvx::PickTargets::Geometry
                                                       : static_cast<mvx::PickTargets>(req.targets));
             pick.options.query.maxHits = static_cast<std::uint32_t>(std::max(req.maxHits, 1));
+            pick.options.query.segmentation = m_query.segmentation;
+            pick.options.layerMask = m_layerMask;
             pick.coalesceKey = req.kind == PickRequest::Kind::Hover ? 1 : 0;
             auto answer = [relay = m_relay, id = req.id, kind = req.kind](const PickResult& result) {
                 if (result.status != PickStatus::Completed && result.status != PickStatus::Failed)
@@ -268,6 +297,8 @@ private:
         addAnnotations(builder);   // the visualization primitives (PointView, LineView ... TransformGizmo)
         if (const auto setup = m_session->engineSetup())
             setup(builder);
+        for (const auto& extension : m_session->engineExtensions())
+            extension(builder);
         auto engine = builder.build();
         if (!engine) {
             failEngine(QString::fromStdString(engine.error().message));
@@ -362,6 +393,8 @@ private:
     QPointer<SceneWindow> m_owner;
     QPointer<Session> m_session;
     Entity m_camera;
+    std::uint32_t m_layerMask = 0xFFFFFFFFu;
+    PickQuery m_query;
     std::unique_ptr<Engine> m_engine;
     std::unique_ptr<PickingSystem> m_picking; // destroyed before the engine
     std::unique_ptr<rhi::Texture> m_wrapped; // declared before m_target: destroyed after it
@@ -387,6 +420,10 @@ SceneWindow::~SceneWindow()
     std::lock_guard lock(m_relay->mutex);
     m_relay->target = nullptr;
 }
+
+void SceneWindow::configureView(Entity&, std::uint32_t&) const {}
+
+void SceneWindow::configurePick(PickQuery&) const {}
 
 QQuickRhiItemRenderer* SceneWindow::createRenderer()
 {

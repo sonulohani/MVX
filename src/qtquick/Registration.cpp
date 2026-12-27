@@ -13,6 +13,9 @@
 #include <mvx/qtquick/MeshView.hpp>
 #include <mvx/qtquick/OrbitCameraController.hpp>
 #include <mvx/qtquick/SceneWindow.hpp>
+#ifdef MVX_QTQUICK_HAS_SEGMENTATION
+#include <mvx/qtquick/SegmentationViews.hpp>
+#endif
 #include <mvx/qtquick/Session.hpp>
 
 namespace mvx::qtquick {
@@ -37,6 +40,12 @@ void registerQmlTypes(const char* uri, int major, int minor)
     qmlRegisterType<CsgVisualizer>(uri, major, minor, "CSGVisualizer");
     qmlRegisterUncreatableType<OrbitCameraController>(uri, major, minor, "OrbitCameraController",
                                                       "created by Session");
+#ifdef MVX_QTQUICK_HAS_SEGMENTATION
+    qmlRegisterType<LabelVolumeSource>(uri, major, minor, "LabelVolume");
+    qmlRegisterType<SegmentationView>(uri, major, minor, "SegmentationView");
+    qmlRegisterUncreatableType<SegmentationLabelModel>(uri, major, minor, "SegmentationLabelModel",
+                                                       "provided by LabelVolume.labels");
+#endif
 }
 
 } // namespace mvx::qtquick

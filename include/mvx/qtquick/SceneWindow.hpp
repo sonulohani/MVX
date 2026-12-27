@@ -76,7 +76,8 @@ public:
         PickVolumes = 4,
         PickAnnotations = 8,
         PickCustom = 16,
-        PickEverything = 31
+        PickSegmentation = 32,
+        PickEverything = 63
     };
     Q_ENUM(Target)
 
@@ -138,7 +139,10 @@ signals:
     /// Result of pickDetailed(): the hits, nearest first, each a map with `entityId`, `surface` (mvx::PickSurface),
     /// `position`, `distance`, `normal`/`hasNormal` and, by kind, `primitiveId`, `vertexId`, `barycentric`,
     /// `localPosition`; `patientPosition`, `voxel`, `voxelIndex`, `storedValue`, `value`; `toolId`,
-    /// `surfaceClass`; `part`, `element`, `screenDistance`.
+    /// `surfaceClass`; `part`, `element`, `screenDistance`; for segmentation hits `labelId`, `labelName`,
+    /// `labelColor`, `labelOpacity`, `patientPosition`, `voxel`, `voxelIndex`, `previousLabelId`, `revision` and, where
+    /// the segmented image is known, `value` (HU) and `sourceVoxelIndex`. A volume hit carries `labelId` and
+    /// `labelName` when the view asks for annotated volume hits (see SegmentationView).
     void pickFinished(int requestId, const QVariantList& hits);
     /// The same for C++, with the complete typed result.
     void pickCompleted(int requestId, const mvx::PickResult& result);
@@ -148,6 +152,12 @@ signals:
     void pickTargetsChanged();
 
 protected:
+    /// Hooks for views that show something other than the session's camera and every layer. Both are called while
+    /// the GUI thread is blocked. `camera` and `layerMask` are preset with those defaults.
+    virtual void configureView(Entity& camera, std::uint32_t& layerMask) const;
+    /// Adjusts the options of this view's picks (for example PickQuery::segmentation).
+    virtual void configurePick(PickQuery& query) const;
+
     QQuickRhiItemRenderer* createRenderer() override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;

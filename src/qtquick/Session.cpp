@@ -51,6 +51,18 @@ Session::EngineSetup Session::engineSetup() const
     return m_engineSetup;
 }
 
+void Session::addEngineExtension(EngineSetup extension)
+{
+    std::lock_guard lock(m_mutex);
+    m_engineExtensions.push_back(std::move(extension));
+}
+
+std::vector<Session::EngineSetup> Session::engineExtensions() const
+{
+    std::lock_guard lock(m_mutex);
+    return m_engineExtensions;
+}
+
 void Session::notifyChanged()
 {
     emit changed();
