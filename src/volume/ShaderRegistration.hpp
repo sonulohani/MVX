@@ -11,6 +11,7 @@
 #include <mvx/detail/shaders_streamed_volume_oit.hpp>
 #include <mvx/detail/shaders_volume_abuffer.hpp>
 #include <mvx/detail/shaders_streamed_volume_abuffer.hpp>
+#include <mvx/detail/shaders_volume_pick_streamed.hpp>
 
 namespace mvx {
 
@@ -21,6 +22,7 @@ inline void registerVolumeShaders()
     detail::registerShaders_streamed_volume_oit();
     detail::registerShaders_volume_abuffer();
     detail::registerShaders_streamed_volume_abuffer();
+    detail::registerShaders_volume_pick_streamed();
 }
 
 } // namespace mvx

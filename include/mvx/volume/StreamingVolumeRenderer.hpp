@@ -46,6 +46,10 @@ public:
     void prepare(const RenderScene& scene, FramePrepareContext& context) override;
     void render(RenderContext& context, const RenderQueue& queue) override;
     void releaseResources(GraphicsContext& graphics) override;
+    /// GPU picking of the volumes this renderer draws (PickTargets::Volumes, docs/picking_system.md).
+    [[nodiscard]] bool pickHits(const RendererPickRequest& request, RendererPickHitsCallback done) override;
+    [[nodiscard]] PickTargets pickTargets() const override { return PickTargets::Volumes; }
+    [[nodiscard]] std::uint64_t pickMemoryBytes() const override;
 
     [[nodiscard]] std::shared_ptr<StreamingControl> control() const;
     /// Streamed volumes with a cache on the GPU.

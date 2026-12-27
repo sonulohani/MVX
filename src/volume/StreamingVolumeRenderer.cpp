@@ -18,6 +18,7 @@
 #include <mvx/graphics/ShaderLoader.hpp>
 #include "ShaderRegistration.hpp"
 #include "SlabSupport.hpp"
+#include "VolumePicker.hpp"
 
 namespace mvx {
 
@@ -127,6 +128,7 @@ struct StreamingVolumeRenderer::Impl {
     std::unordered_map<PipelineKey, RhiPtr<rhi::GraphicsPipeline>, PipelineKeyHash> pipelines;
     std::uint64_t nextSerial = 1;
     bool ready = false;
+    VolumePicker picker;
 
     bool growUbo(rhi::Device* rhi, std::uint32_t cap)
     {
@@ -417,6 +419,7 @@ void StreamingVolumeRenderer::initialize(GraphicsContext& gfx)
 
 void StreamingVolumeRenderer::releaseResources(GraphicsContext& gfx)
 {
+    d->picker.release();
     for (auto& [h, v] : d->volumes)
         d->destroy(gfx, v);
     d->volumes.clear();
@@ -673,6 +676,53 @@ void StreamingVolumeRenderer::render(RenderContext& ctx, const RenderQueue& queu
         cb->draw(36);
         ctx.countDraw();
     }
+}
+
+std::uint64_t StreamingVolumeRenderer::pickMemoryBytes() const { return d->picker.bytes(); }
+
+bool StreamingVolumeRenderer::pickHits(const RendererPickRequest& req, RendererPickHitsCallback done)
+{
+    if (!d->ready || !d->provider)
+        return false;
+    std::vector<VolumePickItem> items;
+    for (const StreamedVolumeItem& v : req.snapshot.items<StreamedVolumeItem>()) {
+        if ((v.layerMask & req.view.layerMask) == 0)
+            continue;
+        // Picking sees what is on screen: the bricks resident now. Nothing is loaded for a pick.
+        const auto it = d->volumes.find(v.volume);
+        if (it == d->volumes.end() || it->second.revision != d->provider->revision(v.volume))
+            continue;
+        const GpuStreamed& gv = it->second;
+        const BrickedVolumeInfo& info = gv.streamer->info();
+        const BrickLayout& layout = gv.streamer->layout();
+        const auto cells = gv.streamer->pageTableDims();
+        VolumePickItem item;
+        item.entity = v.entity;
+        item.world = v.world;
+        item.mode = v.mode;
+        item.window = v.window;
+        item.lut = v.lut;
+        item.opacityScale = v.opacityScale;
+        item.sampleDistanceMm = v.sampleDistanceMm;
+        item.slice = v.slice;
+        item.geometry = info.geometry;
+        item.type = info.type;
+        item.rescaleSlope = info.rescaleSlope;
+        item.rescaleIntercept = info.rescaleIntercept;
+        item.texture = gv.atlas.get();
+        item.pageTable = gv.pageTable.get();
+        item.brickSize = static_cast<float>(layout.brickSize());
+        item.slotDim = static_cast<float>(layout.slotDim());
+        item.border = static_cast<float>(BrickLayout::kBorder);
+        for (std::size_t a = 0; a < 3; ++a) {
+            item.cellSize[a] = static_cast<float>(static_cast<double>(layout.brickSize()) / info.geometry.dims[a]);
+            item.atlasSize[a] = static_cast<float>(gv.slotGrid[a] * layout.slotDim());
+            item.pageCells[a] = static_cast<float>(cells[a]);
+        }
+        item.bricked = v.volume;
+        items.push_back(std::move(item));
+    }
+    return d->picker.record(req, items, true, std::move(done));
 }
 
 } // namespace mvx

@@ -17,6 +17,7 @@
 #include <mvx/graphics/ShaderLoader.hpp>
 #include "ShaderRegistration.hpp"
 #include "SlabSupport.hpp"
+#include "VolumePicker.hpp"
 #include "VolumeTextureCache.hpp"
 
 namespace mvx {
@@ -99,6 +100,7 @@ struct VolumeRenderer::Impl {
     int maxDimension = 0;          // 0: device limit
     std::int64_t maxBytes = 0;     // 0: unlimited
     bool ready = false;
+    VolumePicker picker;
 
     bool growUbo(rhi::Device* rhi, std::uint32_t cap)
     {
@@ -278,6 +280,7 @@ void VolumeRenderer::initialize(GraphicsContext& gfx)
 void VolumeRenderer::releaseResources(GraphicsContext& gfx)
 {
     (void)gfx;
+    d->picker.release();
     d->volumes.clear();   // drops this view's pins; the texture is freed with the last view that holds it
     d->cache.reset();
     d->pipelines.clear();
@@ -455,6 +458,59 @@ void VolumeRenderer::render(RenderContext& ctx, const RenderQueue& queue)
         cb->draw(36);
         ctx.countDraw();
     }
+}
+
+std::uint64_t VolumeRenderer::pickMemoryBytes() const { return d->picker.bytes(); }
+
+bool VolumeRenderer::pickHits(const RendererPickRequest& req, RendererPickHitsCallback done)
+{
+    if (!d->ready || !d->provider || !pickPixelInside(req.view, req.pixel))
+        return false;
+    GraphicsContext& gfx = req.graphics;
+    rhi::ResourceUpdateBatch* up = gfx.rhi()->nextResourceUpdateBatch();
+    std::vector<VolumePickItem> items;
+    for (const VolumeItem& v : req.snapshot.items<VolumeItem>()) {
+        if ((v.layerMask & req.view.layerMask) == 0)
+            continue;
+        const auto source = d->provider->volume(v.volume);
+        if (!source)
+            continue;
+        // The texture the view shows; uploaded now if the pick comes before the first frame.
+        GpuVolume& pin = d->volumes[v.volume];
+        if (!pin.shared || pin.shared->revision != d->provider->revision(v.volume)) {
+            auto got = d->cache->acquire(gfx, d->provider, v.volume, source, d->provider->revision(v.volume),
+                                         d->maxDimension, d->maxBytes, up);
+            if (!got.volume) {
+                d->volumes.erase(v.volume);
+                continue;
+            }
+            if (got.uploaded)
+                ++d->uploads;
+            pin.shared = std::move(got.volume);
+        }
+        if (!gfx.rhi()->isAvailable(pin.shared->uploadStamp))
+            continue;
+        const ImageVolume& gpu = *pin.shared->effective;
+        VolumePickItem item;
+        item.entity = v.entity;
+        item.world = v.world;
+        item.mode = v.mode;
+        item.window = v.window;
+        item.lut = v.lut;
+        item.opacityScale = v.opacityScale;
+        item.sampleDistanceMm = v.sampleDistanceMm;
+        item.slice = v.slice;
+        item.geometry = gpu.geometry();
+        item.type = gpu.type();
+        item.rescaleSlope = gpu.rescaleSlope();
+        item.rescaleIntercept = gpu.rescaleIntercept();
+        item.texture = pin.shared->texture.get();
+        item.handle = v.volume;
+        item.source = source;
+        items.push_back(std::move(item));
+    }
+    req.commandBuffer->resourceUpdate(up);
+    return d->picker.record(req, items, false, std::move(done));
 }
 
 } // namespace mvx
