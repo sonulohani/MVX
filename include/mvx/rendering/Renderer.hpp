@@ -10,6 +10,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <vector>
@@ -250,6 +251,9 @@ struct RendererPickRequest {
     Point pixel;
     rhi::CommandBuffer* commandBuffer;   ///< outside any render pass; record the pick and its readback here
     PickQuery query{};                   ///< what to pick and how (targets, tolerance, volume policy ...)
+    /// Set (when non-null) to report that data under the pick cannot be picked: the query then fails with this
+    /// text instead of answering as if nothing were there. Write it only during pickHits().
+    std::string* unsupported = nullptr;
 };
 
 /// Receives a renderer's pick answer: its nearest visible hit at the pixel, or nullopt.
@@ -285,6 +289,13 @@ public:
     [[nodiscard]] virtual PickTargets pickTargets() const { return PickTargets::Custom; }
     /// GPU memory held for picking (profiling).
     [[nodiscard]] virtual std::uint64_t pickMemoryBytes() const { return 0; }
+    /// Lets a renderer add information to other renderers' hits (a segmentation labels volume hits). Called for
+    /// every registered renderer whatever its pickTargets(), while the pick is recorded; the returned function,
+    /// if any, runs once on the ordered hits before the query is answered. It must own what it reads.
+    [[nodiscard]] virtual std::function<void(std::vector<PickHit>&)> pickPostProcessor(const RendererPickRequest&)
+    {
+        return {};
+    }
     /// Like pick(), for renderers that can report several hits (query.maxHits). The engine calls this one; the
     /// default forwards to pick(). The same rules apply: return true and run `done` exactly once, or return false.
     [[nodiscard]] virtual bool pickHits(const RendererPickRequest& request, RendererPickHitsCallback done)

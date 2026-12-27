@@ -256,7 +256,7 @@ std::size_t PickingSystem::record(rhi::CommandBuffer* cb)
                 }
                 job->result.status = answer.failed ? PickStatus::Failed : PickStatus::Completed;
                 if (answer.failed)
-                    job->result.error = "the pick readback did not complete";
+                    job->result.error = answer.error.empty() ? "the pick readback did not complete" : answer.error;
                 job->result.hits = std::move(answer.hits);
                 if (engine.expired()) { // answered while the engine drains its device in its destructor
                     job->result.status = PickStatus::Failed;

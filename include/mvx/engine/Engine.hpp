@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include <mvx/core/Image.hpp>
@@ -63,7 +64,8 @@ struct PickOptions {
 /// The outcome of one pick recorded with Engine::pickHitsHosted().
 struct PickAnswer {
     std::vector<PickHit> hits; ///< ordered by pickHitBefore(), at most PickQuery::maxHits
-    bool failed = false;       ///< a readback did not happen (device lost)
+    bool failed = false;       ///< a readback did not happen (device lost), or `error` is set
+    std::string error{};       ///< why a source could not be picked
 };
 
 class MVX_ENGINE_EXPORT Engine {

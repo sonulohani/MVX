@@ -62,6 +62,8 @@ const char* surfaceName(PickSurface s)
     case PickSurface::VolumeSlice: return "volume slice";
     case PickSurface::Annotation: return "annotation";
     case PickSurface::Custom: return "custom";
+    case PickSurface::Segmentation: return "segmentation";
+    case PickSurface::SegmentationSlice: return "segmentation slice";
     }
     return "?";
 }

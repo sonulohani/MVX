@@ -9,7 +9,10 @@
 #include <any>
 #include <array>
 #include <cstdint>
+#include <map>
+#include <memory>
 #include <optional>
+#include <string>
 #include <variant>
 
 #include <mvx/core/Handle.hpp>
@@ -28,7 +31,9 @@ enum class PickSurface : std::uint8_t {
     Volume,             ///< a sample of a ray marched volume (DVR, MIP); detail is VolumePickDetail
     VolumeSlice,        ///< a point on an MPR / oblique slice plane; detail is VolumePickDetail
     Annotation,         ///< a visualization primitive; detail is AnnotationPickDetail
-    Custom              ///< reported by an application's renderer; detail is CustomPickDetail
+    Custom,             ///< reported by an application's renderer; detail is CustomPickDetail
+    Segmentation,       ///< a label region of a 3D segmentation; detail is SegmentationPickDetail
+    SegmentationSlice   ///< a label on an MPR / oblique slice plane; detail is SegmentationPickDetail
 };
 
 /// Kinds of pickable data. A query only asks the sources whose bit is set.
@@ -39,9 +44,10 @@ enum class PickTargets : std::uint32_t {
     Volumes = 1u << 2,
     Annotations = 1u << 3,
     Custom = 1u << 4,
+    Segmentation = 1u << 5,
     /// What Engine::pick* answered before volumes and annotations were pickable; still its default.
     Geometry = Meshes | Csg | Custom,
-    All = Meshes | Csg | Volumes | Annotations | Custom
+    All = Meshes | Csg | Volumes | Annotations | Custom | Segmentation
 };
 
 [[nodiscard]] constexpr PickTargets operator|(PickTargets a, PickTargets b) noexcept
@@ -77,6 +83,25 @@ struct VolumePickOptions {
     double intensityThreshold = 0.0; ///< physical units, IntensityThreshold
 };
 
+/// Which voxel of a ray through a 3D segmentation is the hit. Slices always report the label under the pixel.
+/// Labels that are hidden, not pickable or fully transparent count as background (docs/segmentation_picking.md).
+enum class SegmentationPickPolicy : std::uint8_t {
+    FirstVisible,  ///< the first voxel with a non-background label
+    SpecificLabel, ///< the first voxel with SegmentationPickOptions::labelId
+    FirstBoundary, ///< the first face between two voxels of different labels
+    AllRegions     ///< one hit per run of one label along the ray, up to maxRegions and PickQuery::maxHits
+};
+
+struct SegmentationPickOptions {
+    SegmentationPickPolicy policy = SegmentationPickPolicy::FirstVisible;
+    std::uint32_t labelId = 0;       ///< SpecificLabel
+    std::uint32_t maxRegions = 16;   ///< AllRegions: per segmentation
+    bool includeTransparent = false; ///< also pick labels whose opacity is zero
+    bool includeBackground = false;  ///< slices: report label 0 inside the map as a hit
+    /// Fill VolumePickDetail::label of volume hits with the label of the associated segmentation.
+    bool annotateVolumeHits = false;
+};
+
 /// The options of one pick, shared by every source.
 struct PickQuery {
     PickTargets targets = PickTargets::All;
@@ -87,6 +112,7 @@ struct PickQuery {
     float opaqueThreshold = 1.0f;       ///< opacity from which a mesh counts as opaque
     VolumePickOptions volume;
     float annotationTolerancePixels = 4.0f; ///< extra screen-space radius around thin lines and small points
+    SegmentationPickOptions segmentation{};
 
     /// The default options restricted to `t`.
     [[nodiscard]] static PickQuery forTargets(PickTargets t)
@@ -116,6 +142,17 @@ struct MeshPickDetail {
     Vec3 faceNormal;                ///< world space unit normal of the flat triangle, from its winding
 };
 
+/// The segmentation label at a volume hit (SegmentationPickOptions::annotateVolumeHits).
+struct VolumeLabelPick {
+    Entity entity;                 ///< the segmentation entity
+    LabelVolumeHandle labelVolume;
+    std::uint32_t labelId = 0;     ///< 0: background, or a label that is hidden or not pickable
+    std::string name{};
+    Vec3 voxel;                    ///< continuous voxel coordinates in the label map
+    std::array<int, 3> index{};    ///< nearest voxel of the label map
+    std::uint64_t revision = 0;    ///< of the label voxels that were read
+};
+
 struct VolumePickDetail {
     VolumeHandle volume;                 ///< valid for VolumeComponent volumes
     BrickedVolumeHandle brickedVolume;   ///< valid for streamed volumes
@@ -127,6 +164,27 @@ struct VolumePickDetail {
     /// Streamed volumes: pyramid level the value was read from (0 = full resolution).
     int resolutionLevel = 0;
     VolumePickPolicy policy = VolumePickPolicy::Auto; ///< the policy that produced the hit (never Auto for DVR/MIP)
+    std::optional<VolumeLabelPick> label{}; ///< only when requested and a segmentation covers the point
+};
+
+struct SegmentationPickDetail {
+    LabelVolumeHandle labelVolume;
+    std::uint32_t labelId = 0;
+    std::uint32_t previousLabelId = 0; ///< 3D: the label the ray was in before this one (0: background)
+    std::string name{};                ///< of the label; empty when the table does not list it
+    Vec3f color{};
+    float opacity = 1.0f;
+    std::shared_ptr<const std::map<std::string, std::string>> metadata; ///< of the label; may be null
+    Vec3 patientPosition;              ///< mm; in the source image's patient frame when there is one
+    Vec3 voxel;                        ///< continuous voxel coordinates in the label map (centres are integers)
+    std::array<int, 3> voxelIndex{};   ///< the voxel whose label this is
+    std::optional<VolumeHandle> sourceVolume;              ///< the source image, when the component names one
+    std::optional<Vec3> sourceVoxel;                       ///< continuous coordinates in it
+    std::optional<std::array<int, 3>> sourceVoxelIndex;    ///< its nearest voxel; unset outside the image
+    std::optional<double> sourceImageValue;                ///< physical value of that voxel (HU for CT)
+    std::uint64_t revision = 0;        ///< of the label voxels that were picked
+    std::uint64_t tableRevision = 0;   ///< of the label table that was applied
+    SegmentationPickPolicy policy = SegmentationPickPolicy::FirstVisible;
 };
 
 /// What a CSG hit's surface is.
@@ -166,7 +224,8 @@ struct CustomPickDetail {
 };
 
 using PickDetail =
-    std::variant<std::monostate, MeshPickDetail, VolumePickDetail, CsgPickDetail, AnnotationPickDetail, CustomPickDetail>;
+    std::variant<std::monostate, MeshPickDetail, VolumePickDetail, CsgPickDetail, AnnotationPickDetail, CustomPickDetail,
+                 SegmentationPickDetail>;
 
 /// What a pick found.
 ///
@@ -198,7 +257,8 @@ struct PickHit {
 
 /// The result order of a multi-hit query: higher PickPriority first; among overlays higher `priority`, then
 /// smaller screenDistance; then smaller distance. A mesh wins against another source at (nearly) the same depth,
-/// as it is drawn first and the depth test is Less.
+/// as it is drawn first and the depth test is Less; a segmentation wins against a volume there, as it is drawn
+/// over it.
 [[nodiscard]] inline bool pickHitBefore(const PickHit& a, const PickHit& b) noexcept
 {
     if (a.layer != b.layer)
@@ -213,7 +273,8 @@ struct PickHit {
         if (h.surface == PickSurface::Mesh)
             return h.distance;
         const double bias = 1e-6 * (h.distance < 0 ? -h.distance : h.distance);
-        return h.distance + (bias > 1e-4 ? bias : 1e-4);
+        const bool overlay = h.surface == PickSurface::Segmentation || h.surface == PickSurface::SegmentationSlice;
+        return h.distance + (bias > 1e-4 ? bias : 1e-4) * (overlay ? 0.5 : 1.0);
     };
     return key(a) < key(b);
 }

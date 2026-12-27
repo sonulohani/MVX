@@ -350,7 +350,8 @@ Result<std::vector<PickHit>> Engine::pickHits(std::shared_ptr<const SceneRenderD
     if (!recorded)
         return recorded.error();
     if (!answer || answer->failed)
-        return makeError(ErrorCode::Unsupported, "the pick readback did not complete");
+        return makeError(ErrorCode::Unsupported,
+                         answer && !answer->error.empty() ? answer->error : "the pick readback did not complete");
     return std::move(answer->hits);
 }
 

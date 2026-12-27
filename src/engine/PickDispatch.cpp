@@ -21,6 +21,8 @@ struct Gather {
     Vec3 eye;
     bool orthographic = false;
     std::function<void(PickAnswer)> done;
+    std::vector<std::function<void(std::vector<PickHit>&)>> postProcessors;
+    std::string unsupported;
 };
 
 void deliver(const std::shared_ptr<Gather>& g, std::vector<PickHit> hits, bool failed)
@@ -35,6 +37,12 @@ void deliver(const std::shared_ptr<Gather>& g, std::vector<PickHit> hits, bool f
     std::stable_sort(g->answer.hits.begin(), g->answer.hits.end(), pickHitBefore);
     if (g->answer.hits.size() > g->maxHits)
         g->answer.hits.resize(g->maxHits);
+    for (const auto& process : g->postProcessors)
+        process(g->answer.hits);
+    if (!g->unsupported.empty()) {
+        g->answer.failed = true;
+        g->answer.error = std::move(g->unsupported);
+    }
     auto done = std::move(g->done);
     done(std::move(g->answer));
 }
@@ -54,9 +62,11 @@ Result<void> recordPick(MeshPicker& meshPicker, RendererRegistry& renderers, Gra
     gather->pending = 1;  // released at the end, so that synchronous answers cannot complete the query early
 
     // Renderers first: they only record, so a failure of the mesh picker afterwards leaves a consistent count.
-    const RendererPickRequest request{graphics, meshes, snapshot, view, pixel, cb, query};
+    const RendererPickRequest request{graphics, meshes, snapshot, view, pixel, cb, query, &gather->unsupported};
     for (std::size_t i = 0; i < renderers.size(); ++i) {
         IRenderer* renderer = renderers.at(i);
+        if (auto process = renderer->pickPostProcessor(request))
+            gather->postProcessors.push_back(std::move(process));
         if (!any(renderer->pickTargets() & query.targets))
             continue;
         ++gather->pending;
