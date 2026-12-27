@@ -31,6 +31,7 @@ public:
     /// pick (no bases visible in the view) or the picker could not be set up.
     [[nodiscard]] bool pick(const RendererPickRequest& request, const CsgSnapshot& snapshot, RendererPickCallback done);
     void release();
+    [[nodiscard]] std::uint64_t bytes() const noexcept; ///< GPU memory of the pick resources
 
 private:
     struct Impl;

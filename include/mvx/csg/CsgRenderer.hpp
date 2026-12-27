@@ -47,6 +47,7 @@ public:
     /// PickTransparency::SkipTranslucent leaves translucent bases out. docs/picking_system.md.
     [[nodiscard]] bool pickHits(const RendererPickRequest& request, RendererPickHitsCallback done) override;
     [[nodiscard]] PickTargets pickTargets() const override { return PickTargets::Csg; }
+    [[nodiscard]] std::uint64_t pickMemoryBytes() const override;
 
     /// Called by the engine after the frame's passes (outside a render pass): schedules the counter readback.
     void finishFrame(rhi::CommandBuffer* commandBuffer) override;

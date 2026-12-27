@@ -187,6 +187,16 @@ void CsgPicker::release()
     d = std::make_unique<Impl>();  // outstanding readbacks own their data; nothing else references the old state
 }
 
+std::uint64_t CsgPicker::bytes() const noexcept
+{
+    std::uint64_t total = 0;
+    for (const auto* b : {d->viewUbo.get(), d->objectUbo.get(), d->tablesUbo.get(), d->counts.get(), d->records.get(),
+                          d->result.get()})
+        if (b)
+            total += b->size();
+    return total;
+}
+
 bool CsgPicker::pick(const RendererPickRequest& req, const CsgSnapshot& snap, RendererPickCallback done)
 {
     const RenderView& view = req.view;

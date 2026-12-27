@@ -596,6 +596,8 @@ bool CsgRenderer::pick(const RendererPickRequest& request, RendererPickCallback 
     return d->picker.pick(request, snaps.front(), std::move(done));
 }
 
+std::uint64_t CsgRenderer::pickMemoryBytes() const { return d->picker.bytes(); }
+
 bool CsgRenderer::pickHits(const RendererPickRequest& request, RendererPickHitsCallback done)
 {
     const auto& snaps = request.snapshot.items<CsgSnapshot>();
