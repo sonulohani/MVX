@@ -7,14 +7,14 @@
 // Representative load benchmarks: the example bone meshes and the example NRRD volume, from file to
 // steady-state frames, with the profiler zones of the engine printed at the end.
 //
-//   mvx_bench [mesh|volume|pick|all] [--frames N] [--reps N] [--validation] [--json] [--pipeline-cache FILE]
+//   mvx_bench [mesh|volume|upload|pick|segmentation|all] [--frames N] [--reps N] [--validation] [--json] [--pipeline-cache FILE]
 //
 // Per scenario it reports: CPU load (disk -> memory), the first frame (GPU upload + pipeline
 // creation), and the steady-state frame time (mean / p95 / max). Run a Release build.
 //
 // `pick` measures GPU picking (docs/picking_system.md, "Performance") on generated scenes: the round trip of a
 // synchronous pick, and for continuous asynchronous hovering the CPU time of PickingSystem::update(), the GPU
-// time of a pick and its latency.
+// time of a pick and its latency. `segmentation` (also part of `pick`) does the same over 512^3 label maps.
 
 #include <algorithm>
 #include <chrono>
@@ -39,6 +39,9 @@
 #include <mvx/scene/Components.hpp>
 #include <mvx/volume/VolumeItem.hpp>
 #include <mvx/volume/VolumeRenderer.hpp>
+#ifdef MVX_BENCH_SEGMENTATION
+#include <mvx/segmentation/SegmentationRenderer.hpp>
+#endif
 
 using namespace mvx;
 using Clock = std::chrono::steady_clock;
@@ -281,7 +284,14 @@ Result1 benchUpload(const Options& o)
 struct PickScene {
     std::shared_ptr<MeshLibrary> meshes = std::make_shared<MeshLibrary>();
     std::shared_ptr<VolumeLibrary> volumes = std::make_shared<VolumeLibrary>();
+#ifdef MVX_BENCH_SEGMENTATION
+    std::shared_ptr<LabelVolumeLibrary> labels = std::make_shared<LabelVolumeLibrary>();
+#endif
     std::unique_ptr<Engine> engine;
+    PickTargets targets = PickTargets::All;
+    SegmentationPickOptions segmentation;
+    std::uint32_t maxHits = 1;
+    bool layerPerView = false; ///< view v sees layer v only
     Scene scene;
     std::vector<Entity> cameras; ///< one per view
 
@@ -295,6 +305,10 @@ struct PickScene {
         b.addRenderer<CsgRenderer>();
         b.addExtractor<VolumeComponent, VolumeItem>(volumeExtractor());
         b.addRenderer(std::make_unique<VolumeRenderer>(volumes));
+#ifdef MVX_BENCH_SEGMENTATION
+        b.addExtractor<SegmentationComponent, SegmentationItem>(segmentationExtractor());
+        b.addRenderer(std::make_unique<SegmentationRenderer>(labels, volumes));
+#endif
         b.setRenderGraph(makeCsgRenderGraph());
         auto e = b.build();
         if (!e) {
@@ -339,6 +353,9 @@ void benchPickScene(const Options& o, const char* name, PickScene& s)
     auto options = [&](int i) {
         PickOptions p = pickEverything();
         p.viewport = size;
+        p.query.targets = s.targets;
+        p.query.segmentation = s.segmentation;
+        p.query.maxHits = s.maxHits;
         p.pixel = Point(412 + (i * 37) % 200, 412 + (i * 61) % 200); // moves like a mouse, over the content
         return p;
     };
@@ -365,6 +382,8 @@ void benchPickScene(const Options& o, const char* name, PickScene& s)
             r.snapshot = snapshot;
             r.camera = s.cameras[v];
             r.options = options(i);
+            if (s.layerPerView)
+                r.options.layerMask = 1u << v;
             r.view = v;
             r.coalesceKey = v + 1;
             if (!picking.request(std::move(r), [&](const PickResult& result) {
@@ -463,6 +482,113 @@ void benchPick(const Options& o)
     });
 }
 
+#ifdef MVX_BENCH_SEGMENTATION
+/// An n^3 map over a 200 mm cube: `side`^3 balls, each with its own label, `fill` of a cell wide.
+std::shared_ptr<const LabelVolume> ballLabels(int n, int side, double fill)
+{
+    VolumeGeometry g;
+    g.dims = {n, n, n};
+    const double mm = 200.0 / n;
+    g.spacing = {mm, mm, mm};
+    g.origin = {-100 + mm / 2, -100 + mm / 2, -100 + mm / 2};
+    std::vector<std::uint16_t> voxels(static_cast<std::size_t>(n) * n * n, 0);
+    const double cell = static_cast<double>(n) / side, r2 = (cell * fill / 2) * (cell * fill / 2);
+    std::size_t at = 0;
+    for (int k = 0; k < n; ++k)
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i, ++at) {
+                const int c[3]{static_cast<int>(i / cell), static_cast<int>(j / cell), static_cast<int>(k / cell)};
+                const double d[3]{i + 0.5 - (c[0] + 0.5) * cell, j + 0.5 - (c[1] + 0.5) * cell,
+                                  k + 0.5 - (c[2] + 0.5) * cell};
+                if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= r2)
+                    voxels[at] = static_cast<std::uint16_t>(1 + c[0] + side * (c[1] + side * c[2]));
+            }
+    return LabelVolume::create(g, voxels).value();
+}
+
+void benchPickSegmentation(const Options& o)
+{
+    const auto few = ballLabels(512, 3, 0.8); // 27 structures, one in the middle
+    const auto many = ballLabels(512, 16, 0.8);
+    auto add = [](PickScene& s, LabelVolumeHandle h, SegmentationViewMode mode, int axis, std::uint32_t mask) {
+        const Entity e = s.scene.createEntity("Segmentation");
+        SegmentationComponent c;
+        c.labels = h;
+        c.mode = mode;
+        c.slice.normal = axis == 0 ? Vec3{1, 0, 0} : axis == 1 ? Vec3{0, 1, 0} : Vec3{0, 0, 1};
+        c.slice.point = {6.25, 6.25, 6.25}; // through the middle of a row of balls
+        s.scene.addComponent<SegmentationComponent>(e, c);
+        s.scene.addComponent<RenderLayerComponent>(e, RenderLayerComponent{mask});
+        // turned, so that rays cross the voxel grid obliquely
+        Transform t;
+        t.rotation = quatFromAxisAngle(normalized(Vec3{1, 1, 0}), radians(20));
+        if (mode == SegmentationViewMode::Slice) // turn the plane towards the camera
+            t.rotation = axis == 0   ? quatFromAxisAngle({0, 1, 0}, radians(-90))
+                         : axis == 1 ? quatFromAxisAngle({1, 0, 0}, radians(90))
+                                     : Quat{};
+        s.scene.setLocalTransform(e, t);
+    };
+    auto run = [&](const char* name, const std::function<void(PickScene&)>& fill) {
+        PickScene s;
+        if (!s.build(o))
+            std::exit(1);
+        s.targets = PickTargets::Segmentation;
+        fill(s);
+        const auto start = Clock::now();
+        auto first = s.engine->pickHits(s.engine->extract(s.scene), s.cameras.front(), [&] {
+            PickOptions p = pickEverything();
+            p.viewport = Size(1024, 1024);
+            p.pixel = Point(512, 512);
+            return p;
+        }());
+        if (!first) {
+            std::fprintf(stderr, "%s: %s\n", name, first.error().message.c_str());
+            std::exit(2);
+        }
+        if (!o.json)
+            std::printf("%-22s first pick (upload and pipelines) %.0f ms, %.0f MiB on the GPU\n", name, msSince(start),
+                        static_cast<double>(s.engine->graphics().trackedGpuBytes()) / (1 << 20));
+        benchPickScene(o, name, s);
+    };
+    auto one = [&](PickScene& s, const std::shared_ptr<const LabelVolume>& v, SegmentationViewMode mode) {
+        add(s, s.labels->add(v).value(), mode, 2, 1u);
+    };
+    run("labels 512^3 3D", [&](PickScene& s) { one(s, few, SegmentationViewMode::Volume); });
+    run("4096 labels 3D", [&](PickScene& s) { one(s, many, SegmentationViewMode::Volume); });
+    run("4096 labels, regions", [&](PickScene& s) {
+        one(s, many, SegmentationViewMode::Volume);
+        s.segmentation.policy = SegmentationPickPolicy::AllRegions;
+        s.maxHits = 16;
+    });
+    run("labels miss (empty)", [&](PickScene& s) {
+        one(s, many, SegmentationViewMode::Volume);
+        s.segmentation.policy = SegmentationPickPolicy::SpecificLabel; // never found: the whole ray is walked
+        s.segmentation.labelId = 60000;
+    });
+    run("4 segmentations 3D", [&](PickScene& s) {
+        const LabelVolumeHandle h = s.labels->add(many).value();
+        for (int i = 0; i < 4; ++i)
+            add(s, h, SegmentationViewMode::Volume, 2, 1u);
+        s.maxHits = 8;
+    });
+    run("labels 3 MPR views", [&](PickScene& s) {
+        const LabelVolumeHandle h = s.labels->add(many).value();
+        for (int axis = 0; axis < 3; ++axis) {
+            add(s, h, SegmentationViewMode::Slice, axis, 1u << axis);
+        }
+        s.layerPerView = true;
+        s.addCamera(1);
+        s.addCamera(2);
+    });
+    run("mesh + labels", [&](PickScene& s) {
+        one(s, few, SegmentationViewMode::Volume);
+        s.mesh(primitives::makeSphere(60, 640, 160), {});
+        s.targets = PickTargets::Geometry | PickTargets::Segmentation;
+        s.maxHits = 4;
+    });
+}
+#endif
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -482,10 +608,10 @@ int main(int argc, char** argv)
             o.validation = true;
         else if (a == "--json")
             o.json = true;
-        else if (a == "mesh" || a == "volume" || a == "upload" || a == "pick" || a == "all")
+        else if (a == "mesh" || a == "volume" || a == "upload" || a == "pick" || a == "segmentation" || a == "all")
             o.scenario = a;
         else {
-            std::fprintf(stderr, "usage: mvx_bench [mesh|volume|upload|pick|all] [--frames N] [--reps N] [--validation] [--json] [--pipeline-cache FILE]\n");
+            std::fprintf(stderr, "usage: mvx_bench [mesh|volume|upload|pick|segmentation|all] [--frames N] [--reps N] [--validation] [--json] [--pipeline-cache FILE]\n");
             return 64;
         }
     }
@@ -499,6 +625,10 @@ int main(int argc, char** argv)
             print(o, benchUpload(o));
         if (o.scenario == "all" || o.scenario == "pick")
             benchPick(o);
+#ifdef MVX_BENCH_SEGMENTATION
+        if (o.scenario == "all" || o.scenario == "pick" || o.scenario == "segmentation")
+            benchPickSegmentation(o);
+#endif
     }
     if (!o.json)
         std::printf("\nprofiler zones (all repetitions)\n%s", Profiler::report().c_str());
