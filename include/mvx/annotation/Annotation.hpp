@@ -53,11 +53,24 @@ struct AnnotationVertex {
 };
 static_assert(sizeof(AnnotationVertex) == 28);
 
+/// The primitives from `firstCapsule` / `firstTriangle` up to the next run belong to one element of the source
+/// primitive (a polyline segment, a gizmo handle, ...). Picking reports it (AnnotationPickDetail).
+struct AnnotationElementRun {
+    std::uint32_t firstCapsule = 0;
+    std::uint32_t firstTriangle = 0;
+    AnnotationPart part = AnnotationPart::Stroke;
+    std::uint32_t element = 0;
+};
+
 struct AnnotationGeometry {
     std::uint64_t id = 0;                     ///< unique per geometry (GPU cache key); assigned by makeGeometry()
     std::vector<AnnotationCapsule> capsules;
     std::vector<AnnotationVertex> vertices;
     std::vector<std::uint32_t> indices;       ///< empty: `vertices` is a triangle list
+    /// Sorted by first primitive; empty: each capsule is element `i` of `capsulePart`, each triangle is
+    /// element `i` of AnnotationPart::Surface.
+    std::vector<AnnotationElementRun> elements;
+    AnnotationPart capsulePart = AnnotationPart::Stroke;
     [[nodiscard]] bool empty() const noexcept { return capsules.empty() && vertices.empty(); }
 };
 
@@ -120,6 +133,10 @@ public:
     void prepare(const RenderScene& scene, FramePrepareContext& context) override;
     void render(RenderContext& context, const RenderQueue& queue) override;
     void releaseResources(GraphicsContext& graphics) override;
+    /// GPU picking of annotations: one hit per item within PickQuery::annotationTolerancePixels of the pixel.
+    [[nodiscard]] bool pickHits(const RendererPickRequest& request, RendererPickHitsCallback done) override;
+    [[nodiscard]] PickTargets pickTargets() const override { return PickTargets::Annotations; }
+    [[nodiscard]] std::uint64_t pickMemoryBytes() const override;
 
 private:
     struct Impl;

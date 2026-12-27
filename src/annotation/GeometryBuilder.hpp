@@ -64,13 +64,27 @@ public:
     {
         capsule(p, p, color, diameterPixels, outlinePixels);
     }
-    /// A polyline of capsules.
-    void polyline(const std::vector<Vec3f>& pts, bool closed, const Vec4f& color, float widthPixels, float dash = 0.f)
+    /// Labels what is appended from now on for picking.
+    void element(AnnotationPart part, std::size_t id)
     {
-        for (std::size_t i = 1; i < pts.size(); ++i)
+        const std::size_t triangles = (m_geo->indices.empty() ? m_geo->vertices.size() : m_geo->indices.size()) / 3;
+        m_geo->elements.push_back({static_cast<std::uint32_t>(m_geo->capsules.size()),
+                                   static_cast<std::uint32_t>(triangles), part, static_cast<std::uint32_t>(id)});
+    }
+    /// A polyline of capsules; `segments` labels each as AnnotationPart::Segment.
+    void polyline(const std::vector<Vec3f>& pts, bool closed, const Vec4f& color, float widthPixels, float dash = 0.f,
+                  bool segments = false)
+    {
+        for (std::size_t i = 1; i < pts.size(); ++i) {
+            if (segments)
+                element(AnnotationPart::Segment, i - 1);
             capsule(pts[i - 1], pts[i], color, widthPixels, 0.f, dash);
-        if (closed && pts.size() > 2)
+        }
+        if (closed && pts.size() > 2) {
+            if (segments)
+                element(AnnotationPart::Segment, pts.size() - 1);
             capsule(pts.back(), pts.front(), color, widthPixels, 0.f, dash);
+        }
     }
 
     std::uint32_t vertex(const Vec3f& p, const Vec3f& n, const Vec4f& color)

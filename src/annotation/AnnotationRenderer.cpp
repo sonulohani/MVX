@@ -14,6 +14,7 @@
 
 #include <mvx/graphics/ShaderLoader.hpp>
 
+#include "AnnotationPicker.hpp"
 #include "ShaderRegistration.hpp"
 
 namespace mvx {
@@ -127,6 +128,7 @@ struct AnnotationRenderer::Impl {
     std::unordered_map<PipelineKey, RhiPtr<rhi::GraphicsPipeline>, PipelineKeyHash> pipelines;
     std::vector<Draw> draws;
     bool ready = false;
+    AnnotationPicker picker;
 
     bool growUbo(rhi::Device* rhi, std::uint32_t count)
     {
@@ -225,6 +227,7 @@ void AnnotationRenderer::initialize(GraphicsContext& gfx)
 
 void AnnotationRenderer::releaseResources(GraphicsContext&)
 {
+    d->picker.release();
     d->pipelines.clear();
     d->cache.clear();
     d->capArena = {};
@@ -435,6 +438,13 @@ void AnnotationRenderer::prepare(const RenderScene& scene, FramePrepareContext& 
 
     for (auto it = d->cache.begin(); it != d->cache.end();)
         it = frame > it->second.lastUsed + kCacheLifetimeFrames ? d->cache.erase(it) : std::next(it);
+}
+
+std::uint64_t AnnotationRenderer::pickMemoryBytes() const { return d->picker.bytes(); }
+
+bool AnnotationRenderer::pickHits(const RendererPickRequest& request, RendererPickHitsCallback done)
+{
+    return d->picker.record(request, std::move(done));
 }
 
 void AnnotationRenderer::render(RenderContext& ctx, const RenderQueue& queue)

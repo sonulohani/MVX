@@ -193,11 +193,15 @@ namespace annotation_extractors {
 std::optional<AnnotationItem> point(const Ctx& ctx, const PointViewComponent& c)
 {
     GeometryBuilder gb;
-    for (const PointMarker& m : c.points)
+    for (std::size_t i = 0; i < c.points.size(); ++i) {
+        const PointMarker& m = c.points[i];
+        gb.element(AnnotationPart::Point, i);
         addMarker(gb, W(ctx, m.position), c.style, markerColor(m, c), c.sizePixels, c.haloPixels);
+    }
     if (c.showLabels)
-        for (const PointMarker& m : c.points)
-            if (!m.label.empty())
+        for (std::size_t i = 0; i < c.points.size(); ++i)
+            if (const PointMarker& m = c.points[i]; !m.label.empty())
+                gb.element(AnnotationPart::Point, i),
                 gb.text(W(ctx, m.position), m.label, c.labelColor, c.labelSizePixels, HAlign::Left, VAlign::Bottom,
                         c.sizePixels * 0.5f + 4.f, -(c.sizePixels * 0.5f + 2.f), c.labelBackground, 3.f);
     return finishItem(ctx, gb, kPrioPoint, c.depth);
@@ -208,14 +212,18 @@ std::optional<AnnotationItem> line(const Ctx& ctx, const LineViewComponent& c)
     GeometryBuilder gb;
     const Vec3 a = Wd(ctx, c.start), b = Wd(ctx, c.end);
     const Vec3 dir = normalized(b - a);
+    gb.element(AnnotationPart::Segment, 0);
     gb.capsule(vec3f(a - dir * c.extendStartMm), vec3f(b + dir * c.extendEndMm), c.color, c.widthPixels, 0.f,
                c.dashPixels);
     if (c.showEndpoints) {
+        gb.element(AnnotationPart::Point, 0);
         gb.disc(vec3f(a), {0, 0, 0, 0.6f * c.color.w}, c.endpointSizePixels + 3.f);
-        gb.disc(vec3f(b), {0, 0, 0, 0.6f * c.color.w}, c.endpointSizePixels + 3.f);
         gb.disc(vec3f(a), c.color, c.endpointSizePixels);
+        gb.element(AnnotationPart::Point, 1);
+        gb.disc(vec3f(b), {0, 0, 0, 0.6f * c.color.w}, c.endpointSizePixels + 3.f);
         gb.disc(vec3f(b), c.color, c.endpointSizePixels);
     }
+    gb.element(AnnotationPart::Stroke, 0);
     if (!c.label.empty())
         gb.text(vec3f((a + b) * 0.5), c.label, colors::kWhite, c.labelSizePixels, HAlign::Center, VAlign::Bottom, 0.f,
                 -(c.widthPixels * 0.5f + 5.f), c.labelBackground, 3.f);
@@ -234,9 +242,11 @@ std::optional<AnnotationItem> polyline(const Ctx& ctx, const PolylineViewCompone
         world.push_back(Wd(ctx, p));
         pts.push_back(vec3f(world.back()));
     }
-    gb.polyline(pts, c.closed, c.color, c.widthPixels, c.dashPixels);
+    gb.polyline(pts, c.closed, c.color, c.widthPixels, c.dashPixels, true);
     if (c.showVertices)
-        for (const Vec3f& p : pts) {
+        for (std::size_t i = 0; i < pts.size(); ++i) {
+            const Vec3f& p = pts[i];
+            gb.element(AnnotationPart::Point, i);
             gb.disc(p, {0, 0, 0, 0.6f * c.color.w}, c.vertexSizePixels + 3.f);
             gb.disc(p, c.color, c.vertexSizePixels);
         }
@@ -244,6 +254,7 @@ std::optional<AnnotationItem> polyline(const Ctx& ctx, const PolylineViewCompone
         const Vec3 tip = world.back();
         const Vec3 dir = normalized(tip - world[world.size() - 2]);
         const double len = std::clamp(0.08 * polylineLength(world), 2.0, 12.0);
+        gb.element(AnnotationPart::Segment, world.size() - 2);
         arrowHead(gb, tip, dir, len, len * 0.4, c.color);
     }
     return finishItem(ctx, gb, kPrioLine, c.depth);
@@ -263,8 +274,10 @@ std::optional<AnnotationItem> plane(const Ctx& ctx, const PlaneViewComponent& c)
 
     GeometryBuilder gb;
     const Vec3f zero{0, 0, 0};
+    gb.element(AnnotationPart::Surface, 0);
     if (c.fillColor.w > 0.f)
         gb.quad(vec3f(p00), vec3f(p10), vec3f(p11), vec3f(p01), zero, c.fillColor);
+    gb.element(AnnotationPart::Stroke, 0);
     if (c.gridLines > 0) {
         const Vec4f grid = withAlpha(c.borderColor, c.borderColor.w * 0.55f);
         for (int i = 1; i <= c.gridLines; ++i) {
@@ -274,7 +287,8 @@ std::optional<AnnotationItem> plane(const Ctx& ctx, const PlaneViewComponent& c)
         }
     }
     if (c.borderWidthPixels > 0.f)
-        gb.polyline({vec3f(p00), vec3f(p10), vec3f(p11), vec3f(p01)}, true, c.borderColor, c.borderWidthPixels);
+        gb.polyline({vec3f(p00), vec3f(p10), vec3f(p11), vec3f(p01)}, true, c.borderColor, c.borderWidthPixels, 0.f, true);
+    gb.element(AnnotationPart::Stroke, 0);
     if (c.showNormal) {
         const double len = c.normalLengthMm > 0 ? c.normalLengthMm : 0.25 * std::min(c.width, c.height);
         const Vec3 a = Wd(ctx, c.center);
@@ -298,10 +312,12 @@ std::optional<AnnotationItem> arrow(const Ctx& ctx, const ArrowViewComponent& c)
     const double radius = c.headRadiusMm > 0 ? c.headRadiusMm : 0.4 * head;
     GeometryBuilder gb;
     const Vec3 s0 = c.doubleEnded ? a + dir * head : a;
+    gb.element(AnnotationPart::Segment, 0);
     gb.capsule(vec3f(s0), vec3f(b - dir * head), c.color, c.shaftWidthPixels);
     arrowHead(gb, b, dir, head, radius, c.color);
     if (c.doubleEnded)
         arrowHead(gb, a, -dir, head, radius, c.color);
+    gb.element(AnnotationPart::Stroke, 0);
     if (!c.label.empty())
         gb.text(vec3f((a + b) * 0.5), c.label, colors::kWhite, c.labelSizePixels, HAlign::Center, VAlign::Bottom, 0.f,
                 -(c.shaftWidthPixels * 0.5f + 6.f), c.labelBackground, 3.f);
@@ -313,6 +329,7 @@ std::optional<AnnotationItem> text(const Ctx& ctx, const TextViewComponent& c)
     if (c.text.empty())
         return std::nullopt;
     GeometryBuilder gb;
+    gb.element(AnnotationPart::Stroke, 0);
     if (c.screenSpace) {
         const bool right = c.corner == ViewCorner::TopRight || c.corner == ViewCorner::BottomRight;
         const bool bottom = c.corner == ViewCorner::BottomLeft || c.corner == ViewCorner::BottomRight;
@@ -337,6 +354,7 @@ std::optional<AnnotationItem> pointCloud(const Ctx& ctx, const PointCloudViewCom
         return std::nullopt;
     GeometryBuilder gb;
     auto& caps = gb.geometry().capsules;
+    gb.geometry().capsulePart = AnnotationPart::Point; // element i is point i
     caps.reserve(c.positions.size());
     float lo = c.rangeMin, hi = c.rangeMax;
     const bool useScalars = c.scalars.size() == c.positions.size() && c.colors.size() != c.positions.size();
@@ -443,6 +461,7 @@ std::optional<AnnotationItem> scalarFieldLegend(const Ctx& ctx, const ScalarFiel
     const float y1 = bottom ? 0.f : barH, y0 = y1 - barH;               // y0 (top) .. y1 (bottom)
     const float labelH = c.legendLabelPixels;
     GeometryBuilder gb;
+    gb.element(AnnotationPart::Stroke, 0);
     const Vec3f zero{0, 0, 0};
     constexpr int steps = 48;
     for (int i = 0; i < steps; ++i) {
@@ -504,6 +523,8 @@ std::optional<AnnotationItem> gizmo(const Ctx& ctx, const TransformGizmoComponen
         const Vec3 a = axes[i];
         const Vec4f col = colorOf(i);
         const bool hi = isOn(c.active, i) || isOn(c.hovered, i);
+        const GizmoHandle handle = i == 0 ? GizmoHandle::X : (i == 1 ? GizmoHandle::Y : GizmoHandle::Z);
+        gb.element(AnnotationPart::GizmoHandle, static_cast<std::size_t>(handle));
         switch (c.mode) {
         case GizmoMode::Translate: {
             gb.capsule(vec3f(a * 0.12), vec3f(a * 0.80), col, hi ? 4.5f : 3.f);
@@ -514,6 +535,8 @@ std::optional<AnnotationItem> gizmo(const Ctx& ctx, const TransformGizmoComponen
             if (i == 0 || i == 1 || i == 2) {
                 const Vec4f pc = on ? withAlpha(hot, 0.55f) : withAlpha(base[i], 0.32f);
                 const Vec3 u = axes[j] * 0.30, v = axes[k] * 0.30, o = axes[j] * 0.25 + axes[k] * 0.25;
+                const GizmoHandle planeHandle = i == 0 ? GizmoHandle::YZ : (i == 1 ? GizmoHandle::XZ : GizmoHandle::XY);
+                gb.element(AnnotationPart::GizmoHandle, static_cast<std::size_t>(planeHandle));
                 gb.quad(vec3f(o), vec3f(o + u), vec3f(o + u + v), vec3f(o + v), zero, pc);
             }
             break;
@@ -538,6 +561,7 @@ std::optional<AnnotationItem> gizmo(const Ctx& ctx, const TransformGizmoComponen
         }
     }
     const bool centerHot = c.active == GizmoHandle::Center || c.hovered == GizmoHandle::Center;
+    gb.element(AnnotationPart::GizmoHandle, static_cast<std::size_t>(GizmoHandle::Center));
     if (c.mode == GizmoMode::Scale)
         gb.box({0, 0, 0}, axes[0] * 0.07, axes[1] * 0.07, axes[2] * 0.07, centerHot ? hot : Vec4f{0.85f, 0.85f, 0.85f, 1.f});
     else
@@ -558,6 +582,7 @@ std::optional<AnnotationItem> orientationMarker(const Ctx& ctx, const Orientatio
     const char* lps[3][2] = {{"L", "R"}, {"P", "A"}, {"S", "I"}};   // +axis, -axis
     const char* ras[3][2] = {{"R", "L"}, {"A", "P"}, {"S", "I"}};
     const auto& names = c.frame == AnatomicalFrame::LPS ? lps : ras;
+    gb.element(AnnotationPart::Stroke, 0);
     // faint disc behind the widget
     gb.disc({0, 0, 0}, {0, 0, 0, 0.22f}, c.sizePixels);
     for (int i = 0; i < 3; ++i) {
@@ -597,7 +622,9 @@ std::optional<AnnotationItem> measurement(const Ctx& ctx, const MeasurementViewC
     auto vertexDots = [&](const std::vector<Vec3>& pts) {
         if (!c.showPoints)
             return;
-        for (const Vec3& q : pts) {
+        for (std::size_t i = 0; i < pts.size(); ++i) {
+            const Vec3& q = pts[i];
+            gb.element(AnnotationPart::Point, i);
             gb.disc(vec3f(q), halo, 11.f);
             gb.disc(vec3f(q), c.color, 8.f);
         }
@@ -607,6 +634,7 @@ std::optional<AnnotationItem> measurement(const Ctx& ctx, const MeasurementViewC
     VAlign labelV = VAlign::Bottom;
     switch (c.type) {
     case MeasurementType::Distance:
+        gb.element(AnnotationPart::Segment, 0);
         gb.capsule(vec3f(p[0]), vec3f(p[1]), c.color, c.widthPixels);
         vertexDots({p[0], p[1]});
         labelAt = (p[0] + p[1]) * 0.5;
@@ -615,7 +643,7 @@ std::optional<AnnotationItem> measurement(const Ctx& ctx, const MeasurementViewC
         std::vector<Vec3f> pts;
         for (const Vec3& q : p)
             pts.push_back(vec3f(q));
-        gb.polyline(pts, false, c.color, c.widthPixels);
+        gb.polyline(pts, false, c.color, c.widthPixels, 0.f, true);
         vertexDots(p);
         labelAt = p.back();
         break;
@@ -623,8 +651,11 @@ std::optional<AnnotationItem> measurement(const Ctx& ctx, const MeasurementViewC
     case MeasurementType::Angle: {
         const Vec3 v = p[1];
         const Vec3 a = p[0] - v, b = p[2] - v;
+        gb.element(AnnotationPart::Segment, 0);
         gb.capsule(vec3f(v), vec3f(p[0]), c.color, c.widthPixels);
+        gb.element(AnnotationPart::Segment, 1);
         gb.capsule(vec3f(v), vec3f(p[2]), c.color, c.widthPixels);
+        gb.element(AnnotationPart::Stroke, 0);
         const double la = length(a), lb = length(b);
         labelAt = v;
         if (la > 0 && lb > 0) {
@@ -660,9 +691,11 @@ std::optional<AnnotationItem> measurement(const Ctx& ctx, const MeasurementViewC
         }
         centroid = centroid * (1.0 / double(p.size()));
         const Vec4f fill = withAlpha(c.color, 0.18f * c.color.w);
-        for (std::size_t i = 0; i < p.size(); ++i)
+        for (std::size_t i = 0; i < p.size(); ++i) {
+            gb.element(AnnotationPart::Surface, i);
             gb.triangle(vec3f(centroid), pts[i], pts[(i + 1) % p.size()], {0, 0, 0}, fill);
-        gb.polyline(pts, true, c.color, c.widthPixels);
+        }
+        gb.polyline(pts, true, c.color, c.widthPixels, 0.f, true);
         vertexDots(p);
         labelAt = centroid;
         labelV = VAlign::Middle;
@@ -670,6 +703,7 @@ std::optional<AnnotationItem> measurement(const Ctx& ctx, const MeasurementViewC
         break;
     }
     }
+    gb.element(AnnotationPart::Stroke, 0);
     if (c.showLabel)
         gb.text(vec3f(labelAt), measurementText(c, ctx.world), colors::kWhite, c.labelSizePixels, HAlign::Center,
                 labelV, 0.f, labelDy, c.labelBackground, 3.f);
