@@ -149,6 +149,9 @@ public:
         D24S8,
         D32F,
         RGBA32UI,   ///< four unsigned 32-bit integers (identifiers in pick targets; not filterable, no blending)
+        R8UI,       ///< unsigned integer texels (label maps): read with a usampler, never filtered
+        R16UI,
+        R32UI,
     };
     enum Flag {
         RenderTarget = 1 << 0,
@@ -711,7 +714,7 @@ struct DriverInfo {
 };
 
 enum class Feature { Compute, ThreeDimensionalTextures, NonFillPolygonMode, Timestamps, MultiView, IndependentBlend, FragmentStoresAndAtomics, ReadBackNonUniformBuffer };
-enum class ResourceLimit { TextureSizeMax, MaxColorAttachments, FramesInFlight, UniformBufferAlignment, StorageBufferAlignment, MaxUniformBufferRange };
+enum class ResourceLimit { TextureSizeMax, MaxColorAttachments, FramesInFlight, UniformBufferAlignment, StorageBufferAlignment, MaxUniformBufferRange, Texture3DSizeMax };
 
 struct AdapterDescription {
     int index = 0;

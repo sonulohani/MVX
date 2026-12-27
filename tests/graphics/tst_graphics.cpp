@@ -488,6 +488,35 @@ private slots:
         MVX_VERIFY_NO_VALIDATION_MESSAGES(ctx);
     }
 
+    void integerThreeDimensionalTextures()
+    {
+        MVX_CONTEXT_OR_SKIP(ctx);
+        rhi::Device* dev = ctx->rhi();
+        QVERIFY(dev->resourceLimit(rhi::ResourceLimit::Texture3DSizeMax) >= 256);
+        const std::pair<rhi::Texture::Format, int> formats[]{
+            {rhi::Texture::R8UI, 1}, {rhi::Texture::R16UI, 2}, {rhi::Texture::R32UI, 4}};
+        std::vector<RhiPtr<rhi::Texture>> textures;
+        auto cb = ctx->beginOffscreenFrame();
+        QVERIFY(cb);
+        rhi::ResourceUpdateBatch* up = dev->nextResourceUpdateBatch();
+        for (const auto& [format, bytes] : formats) {
+            QCOMPARE(rhi::Texture::bytesPerPixel(format), bytes);
+            QVERIFY(dev->isTextureFormatSupported(format));
+            auto tex = adopt(dev->newTexture(format, 5, 3, 2, 1, rhi::Texture::ThreeDimensional));
+            QVERIFY(tex->create());
+            std::vector<rhi::TextureUploadEntry> slices;
+            for (int z = 0; z < 2; ++z) // odd row sizes: the staging copy must not assume 4-byte rows
+                slices.emplace_back(z, 0, rhi::TextureSubresourceUploadDescription(std::vector<std::uint8_t>(15u * bytes, 1)));
+            rhi::TextureUploadDescription desc;
+            desc.setEntries(std::move(slices));
+            up->uploadTexture(tex.get(), std::move(desc));
+            textures.push_back(std::move(tex));
+        }
+        cb.value()->resourceUpdate(up);
+        QVERIFY(ctx->endOffscreenFrame());
+        MVX_VERIFY_NO_VALIDATION_MESSAGES(ctx.get());
+    }
+
     void threeDimensionalTextureSliceUpload()
     {
         MVX_CONTEXT_OR_SKIP(ctx);

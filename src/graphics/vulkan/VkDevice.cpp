@@ -179,6 +179,9 @@ VkFormat toVkFormat(Texture::Format f, const Device::Impl& dev)
     }
     case Texture::D32F: return VK_FORMAT_D32_SFLOAT;
     case Texture::RGBA32UI: return VK_FORMAT_R32G32B32A32_UINT;
+    case Texture::R8UI: return VK_FORMAT_R8_UINT;
+    case Texture::R16UI: return VK_FORMAT_R16_UINT;
+    case Texture::R32UI: return VK_FORMAT_R32_UINT;
     default: return VK_FORMAT_UNDEFINED;
     }
 }
@@ -222,13 +225,16 @@ VkShaderStageFlags toStageFlags(Flags f)
 int Texture::bytesPerPixel(Format f) noexcept
 {
     switch (f) {
-    case R8: return 1;
+    case R8:
+    case R8UI: return 1;
     case R16:
     case R16F:
+    case R16UI:
     case D16: return 2;
     case RGBA8:
     case BGRA8:
     case R32F:
+    case R32UI:
     case D24:
     case D24S8:
     case D32F: return 4;
@@ -768,6 +774,7 @@ int Device::resourceLimit(ResourceLimit l) const
     case ResourceLimit::UniformBufferAlignment: return static_cast<int>(std::max<VkDeviceSize>(lim.minUniformBufferOffsetAlignment, 1));
     case ResourceLimit::StorageBufferAlignment: return static_cast<int>(std::max<VkDeviceSize>(lim.minStorageBufferOffsetAlignment, 1));
     case ResourceLimit::MaxUniformBufferRange: return static_cast<int>(std::min(lim.maxUniformBufferRange, 0x7fffffffu));
+    case ResourceLimit::Texture3DSizeMax: return static_cast<int>(std::min(lim.maxImageDimension3D, 1u << 30));
     }
     return 0;
 }
