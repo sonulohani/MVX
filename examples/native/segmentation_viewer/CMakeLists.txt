@@ -1,0 +1,2 @@
+add_executable(mvx_native_segmentation_viewer main.cpp)
+target_link_libraries(mvx_native_segmentation_viewer PRIVATE mvx_native_common MVX::Segmentation MVX::Picking mvx_warnings)
