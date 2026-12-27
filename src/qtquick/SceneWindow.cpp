@@ -22,21 +22,59 @@
 #include <mvx/graphics/rhi/Native.hpp>
 #include <mvx/qtquick/OrbitCameraController.hpp>
 #include <mvx/csg/CsgRenderer.hpp>
+#include <mvx/picking/PickingSystem.hpp>
 #include <mvx/rendering/MeshRenderer.hpp>
 
 namespace mvx::qtquick {
+
+namespace {
+
+QVector3D vec(const Vec3& v) { return {float(v.x), float(v.y), float(v.z)}; }
+
+QVariantMap toMap(const PickHit& h)
+{
+    QVariantMap m{{"entityId", h.entity.id}, {"surface", int(h.surface)}, {"position", vec(h.position)},
+                  {"distance", h.distance},  {"hasNormal", h.hasNormal},  {"normal", vec(h.normal)},
+                  {"toolId", h.tool.id},     {"screenDistance", h.screenDistance}};
+    if (const auto* d = h.as<MeshPickDetail>()) {
+        m.insert("primitiveId", d->primitive);
+        m.insert("vertexId", d->vertex);
+        m.insert("barycentric", vec(d->barycentric));
+        m.insert("localPosition", vec(d->localPosition));
+    } else if (const auto* d = h.as<VolumePickDetail>()) {
+        m.insert("patientPosition", vec(d->patientPosition));
+        m.insert("voxel", vec(d->voxel));
+        m.insert("voxelIndex", QVariantList{d->index[0], d->index[1], d->index[2]});
+        m.insert("storedValue", d->storedValue);
+        m.insert("value", d->value);
+    } else if (const auto* d = h.as<CsgPickDetail>()) {
+        m.insert("surfaceClass", int(d->surfaceClass));
+    } else if (const auto* d = h.as<AnnotationPickDetail>()) {
+        m.insert("part", int(d->part));
+        m.insert("element", d->element);
+    } else if (const auto* d = h.as<CustomPickDetail>()) {
+        m.insert("element", qulonglong(d->element));
+    }
+    return m;
+}
+
+} // namespace
 
 // Lives on the render thread. Its engine and GPU objects are created and
 // destroyed there; the item (GUI thread) is only read inside synchronize().
 class SceneWindowRenderer final : public QQuickRhiItemRenderer {
 public:
-    explicit SceneWindowRenderer(QPointer<SceneWindow> owner) : m_owner(std::move(owner)) {}
+    SceneWindowRenderer(QPointer<SceneWindow> owner, std::shared_ptr<SceneWindow::PickRelay> relay)
+        : m_relay(std::move(relay)), m_owner(std::move(owner))
+    {
+    }
 
     ~SceneWindowRenderer() override
     {
         // Targets wrap a Qt-owned texture: drop them before the engine's context.
         m_target.reset();
         m_wrapped.reset();
+        m_picking.reset(); // before the engine it records with
         m_engine.reset();
     }
 
@@ -80,8 +118,22 @@ protected:
                 qWarning().noquote() << "MVX:" << sceneError;
             m_dirty = true;
         }
-        for (const auto& r : view->takePickRequests())
-            m_pickRequests.push_back({r.id, r.pos});
+        for (const auto& r : view->takePickRequests()) {
+            // only the newest hover position is worth a pick
+            if (r.kind == PickRequest::Kind::Hover)
+                std::erase_if(m_pickRequests, [](const PickRequest& p) { return p.kind == PickRequest::Kind::Hover; });
+            m_pickRequests.push_back(r);
+        }
+        if (m_picking) {
+            const PickingStats s = m_picking->stats(); // the GUI thread is blocked here
+            view->m_pickStats = QVariantMap{{"submitted", qulonglong(s.submitted)}, {"completed", qulonglong(s.completed)},
+                                            {"cancelled", qulonglong(s.cancelled)}, {"superseded", qulonglong(s.superseded)},
+                                            {"failed", qulonglong(s.failed)},       {"pending", qulonglong(s.pending)},
+                                            {"inFlight", qulonglong(s.inFlight)},
+                                            {"gpuMilliseconds", s.lastGpuMilliseconds},
+                                            {"latencyMilliseconds", s.lastLatencyMilliseconds},
+                                            {"memoryBytes", qulonglong(s.memoryBytes)}};
+        }
         m_pixelRatio = view->window() ? view->window()->effectiveDevicePixelRatio() : 1.0;
         if (view->window() && view->window()->vulkanInstance())
             m_vkInstance = view->window()->vulkanInstance()->vkInstance();
@@ -139,44 +191,43 @@ protected:
     }
 
 private:
-    // GPU picks requested by the item: one is recorded per frame (the picker's 1x1 target and uniform
-    // buffers are shared, so two picks in one frame would overwrite each other), the rest wait for the
-    // next frame. A recorded pick is answered when its readback lands, which needs one more frame.
+    // GPU picks requested by the item are recorded into this frame; the answers arrive with later frames.
     void recordPicks(rhi::CommandBuffer* cb, const RenderTargetInfo& info)
     {
-        if (!m_pickRequests.empty()) {
-            const PickRequest req = m_pickRequests.front();
-            m_pickRequests.erase(m_pickRequests.begin());
-            PickOptions opt;
-            opt.viewport = info.size;
-            opt.pixel = Point(static_cast<int>(std::floor(req.pos.x() * m_pixelRatio)),
-                              static_cast<int>(std::floor(req.pos.y() * m_pixelRatio)));
-            auto answer = [inFlight = m_pickInFlight, owner = m_owner, id = req.id](std::optional<PickHit> hit) {
-                *inFlight = std::max(0, *inFlight - 1); // shared: this callback can outlive the renderer
-                QMetaObject::invokeMethod(
-                    owner.data(),
-                    [owner, id, hit] {
-                        if (owner) {
-                            const QVector3D p = hit ? QVector3D(float(hit->position.x), float(hit->position.y),
-                                                                float(hit->position.z))
-                                                    : QVector3D();
-                            if (hit) {
-                                const QVector3D n(float(hit->normal.x), float(hit->normal.y), float(hit->normal.z));
-                                emit owner->pickedSurface(id, int(hit->surface), hit->tool.id, n, hit->hasNormal);
-                            }
-                            emit owner->picked(id, hit.has_value(), p, hit ? hit->entity.id : 0u);
-                        }
-                    },
-                    Qt::QueuedConnection);
+        if (!m_picking)
+            return;
+        for (const PickRequest& req : std::exchange(m_pickRequests, {})) {
+            mvx::PickRequest pick;
+            pick.snapshot = m_snapshot;
+            pick.camera = m_camera;
+            pick.options.viewport = info.size;
+            pick.options.pixel = Point(static_cast<int>(std::floor(req.pos.x() * m_pixelRatio)),
+                                       static_cast<int>(std::floor(req.pos.y() * m_pixelRatio)));
+            // pick() keeps its meaning: surfaces only
+            pick.options.query = PickQuery::forTargets(
+                req.kind == PickRequest::Kind::Legacy ? mvx::PickTargets::Geometry
+                                                      : static_cast<mvx::PickTargets>(req.targets));
+            pick.options.query.maxHits = static_cast<std::uint32_t>(std::max(req.maxHits, 1));
+            pick.coalesceKey = req.kind == PickRequest::Kind::Hover ? 1 : 0;
+            auto answer = [relay = m_relay, id = req.id, kind = req.kind](const PickResult& result) {
+                if (result.status != PickStatus::Completed && result.status != PickStatus::Failed)
+                    return;
+                std::lock_guard lock(relay->mutex); // the item cannot die while the call is posted
+                if (SceneWindow* target = relay->target)
+                    QMetaObject::invokeMethod(
+                        target, [target, id, kind, result] { target->deliverPick(id, kind, result); },
+                        Qt::QueuedConnection);
             };
-            ++*m_pickInFlight;
-            auto r = m_engine->pickHosted(m_snapshot, m_camera, opt, cb, answer);
-            if (!r) {
-                qWarning().noquote() << "MVX: pick failed:" << QString::fromStdString(r.error().message);
-                answer(std::nullopt);
+            if (auto queued = m_picking->request(std::move(pick), answer); !queued) {
+                qWarning().noquote() << "MVX: pick failed:" << QString::fromStdString(queued.error().message);
+                PickResult failed;
+                failed.status = PickStatus::Failed;
+                failed.error = queued.error().message;
+                answer(failed);
             }
         }
-        if (!m_pickRequests.empty() || *m_pickInFlight > 0) // keep frames coming until every pick is answered
+        m_picking->record(cb);
+        if (m_picking->busy()) // keep frames coming until every pick is answered
             QMetaObject::invokeMethod(m_owner.data(), [owner = m_owner] { if (owner) owner->update(); },
                                       Qt::QueuedConnection);
     }
@@ -223,6 +274,7 @@ private:
             return;
         }
         m_engine = std::move(engine).value();
+        m_picking = std::make_unique<PickingSystem>(*m_engine);
     }
 
     void failEngine(const QString& message)
@@ -306,11 +358,12 @@ private:
     using PickRequest = SceneWindow::PickRequest;
     std::vector<PickRequest> m_pickRequests;
     qreal m_pixelRatio = 1.0;
-    std::shared_ptr<int> m_pickInFlight = std::make_shared<int>(0);
+    std::shared_ptr<SceneWindow::PickRelay> m_relay;
     QPointer<SceneWindow> m_owner;
     QPointer<Session> m_session;
     Entity m_camera;
     std::unique_ptr<Engine> m_engine;
+    std::unique_ptr<PickingSystem> m_picking; // destroyed before the engine
     std::unique_ptr<rhi::Texture> m_wrapped; // declared before m_target: destroyed after it
     std::uint64_t m_wrappedImage = 0;
     VkInstance m_vkInstance = VK_NULL_HANDLE;
@@ -324,13 +377,20 @@ private:
 SceneWindow::SceneWindow(QQuickItem* parent) : QQuickRhiItem(parent)
 {
     setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton);
+    qRegisterMetaType<mvx::PickResult>();
+    m_relay = std::make_shared<PickRelay>();
+    m_relay->target = this;
 }
 
-SceneWindow::~SceneWindow() = default;
+SceneWindow::~SceneWindow()
+{
+    std::lock_guard lock(m_relay->mutex);
+    m_relay->target = nullptr;
+}
 
 QQuickRhiItemRenderer* SceneWindow::createRenderer()
 {
-    return new SceneWindowRenderer(QPointer<SceneWindow>(this));
+    return new SceneWindowRenderer(QPointer<SceneWindow>(this), m_relay);
 }
 
 void SceneWindow::setSession(Session* session)
@@ -348,9 +408,85 @@ void SceneWindow::setSession(Session* session)
 int SceneWindow::pick(qreal x, qreal y)
 {
     const int id = m_nextPickId++;
-    m_pickRequests.push_back({id, QPointF(x, y)});
-    update();
+    queuePick({id, QPointF(x, y), PickRequest::Kind::Legacy, PickCsg | PickMeshes | PickCustom, 1});
     return id;
+}
+
+int SceneWindow::pickDetailed(qreal x, qreal y, int maxHits, int targets)
+{
+    const int id = m_nextPickId++;
+    queuePick({id, QPointF(x, y), PickRequest::Kind::Detailed, targets != 0 ? targets : m_pickTargets, maxHits});
+    return id;
+}
+
+void SceneWindow::queuePick(const PickRequest& request)
+{
+    m_outstanding.insert(request.id);
+    m_pickRequests.push_back(request);
+    update();
+}
+
+bool SceneWindow::cancelPick(int requestId)
+{
+    if (!m_outstanding.remove(requestId))
+        return false;
+    std::erase_if(m_pickRequests, [requestId](const PickRequest& r) { return r.id == requestId; });
+    return true;
+}
+
+void SceneWindow::setHoverPicking(bool on)
+{
+    if (on == m_hoverPicking)
+        return;
+    m_hoverPicking = on;
+    setAcceptHoverEvents(on);
+    emit hoverPickingChanged();
+}
+
+void SceneWindow::setPickTargets(int targets)
+{
+    if (targets == m_pickTargets)
+        return;
+    m_pickTargets = targets;
+    emit pickTargetsChanged();
+}
+
+void SceneWindow::hoverAt(const QPointF& pos)
+{
+    for (const PickRequest& r : m_pickRequests)
+        if (r.kind == PickRequest::Kind::Hover)
+            m_outstanding.remove(r.id);
+    std::erase_if(m_pickRequests, [](const PickRequest& r) { return r.kind == PickRequest::Kind::Hover; });
+    queuePick({m_nextPickId++, pos, PickRequest::Kind::Hover, m_pickTargets, 1});
+}
+
+void SceneWindow::hoverMoveEvent(QHoverEvent* event)
+{
+    if (m_hoverPicking && m_session)
+        hoverAt(event->position());
+    event->ignore(); // items below may want it too
+}
+
+void SceneWindow::deliverPick(int id, PickRequest::Kind kind, const mvx::PickResult& result)
+{
+    if (!m_outstanding.remove(id))
+        return; // cancelled
+    if (kind == PickRequest::Kind::Legacy) {
+        const PickHit* hit = result.nearest();
+        if (hit)
+            emit pickedSurface(id, int(hit->surface), hit->tool.id, vec(hit->normal), hit->hasNormal);
+        emit picked(id, hit != nullptr, hit ? vec(hit->position) : QVector3D(), hit ? hit->entity.id : 0u);
+        return;
+    }
+    QVariantList hits;
+    for (const PickHit& h : result.hits)
+        hits.append(toMap(h));
+    if (kind == PickRequest::Kind::Hover) {
+        emit hovered(id, hits);
+        return;
+    }
+    emit pickFinished(id, hits);
+    emit pickCompleted(id, result);
 }
 
 void SceneWindow::setInteractive(bool interactive)
@@ -398,6 +534,8 @@ void SceneWindow::mouseMoveEvent(QMouseEvent* event)
         event->ignore();
         return;
     }
+    if (m_hoverPicking)
+        hoverAt(event->position()); // dragging
     const QPointF delta = event->position() - m_lastPos;
     m_lastPos = event->position();
     if ((event->position() - m_pressPos).manhattanLength() > 4)

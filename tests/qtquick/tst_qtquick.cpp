@@ -554,6 +554,88 @@ private slots:
         }
         QCOMPARE(g_validationMessages.load(), 0);
     }
+
+    void sceneWindowAnswersDetailedHoverAndCancelledPicks()
+    {
+        if (!m_vulkanOk) {
+            if (qEnvironmentVariableIsSet("MVX_REQUIRE_GPU"))
+                QFAIL("no Vulkan instance");
+            QSKIP("no Vulkan instance");
+        }
+        g_validationMessages = 0;
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import MVX.QtQuick 1.0
+            Window {
+                id: win
+                width: 200; height: 200; color: "black"
+                property alias view: view
+                property alias ball: ball
+                Session { id: session }
+                MeshView { id: ball; session: session; shape: MeshView.Sphere; size: Qt.vector3d(60, 60, 60); color: "blue" }
+                SceneWindow { id: view; anchors.fill: parent; session: session
+                    Component.onCompleted: session.orbit.frame(Qt.vector3d(0, 0, 0), 30) }
+            }
+        )", QUrl("qrc:/hover.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> root(component.create());
+        auto* window = qobject_cast<QQuickWindow*>(root.get());
+        QVERIFY(window);
+        window->setVulkanInstance(&m_instance);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto* view = root->property("view").value<SceneWindow*>();
+        auto* ball = root->property("ball").value<MeshView*>();
+        QVERIFY(view && ball);
+        QVERIFY2(waitForFrames(view, 1), qPrintable(view->error()));
+
+        QHash<int, QVariantList> finished;
+        QList<mvx::PickResult> typed;
+        QList<QVariantList> hovers;
+        connect(view, &SceneWindow::pickFinished, this, [&](int id, const QVariantList& h) { finished.insert(id, h); });
+        connect(view, &SceneWindow::pickCompleted, this, [&](int, const mvx::PickResult& r) {
+            QCOMPARE(QThread::currentThread(), qApp->thread());
+            typed.append(r);
+        });
+        connect(view, &SceneWindow::hovered, this, [&](int, const QVariantList& h) { hovers.append(h); });
+
+        const qreal cx = view->width() / 2, cy = view->height() / 2;
+        QList<int> ids;
+        for (int i = 0; i < 6; ++i)
+            ids << view->pickDetailed(cx + i, cy);
+        const int cancelled = view->pickDetailed(cx, cy);
+        QVERIFY(view->cancelPick(cancelled));
+        QVERIFY(!view->cancelPick(cancelled));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 6, 10000);
+        QCOMPARE(typed.size(), 6);
+        QVERIFY(!finished.contains(cancelled));
+        for (int id : ids) {
+            QCOMPARE(finished[id].size(), 1);
+            const QVariantMap hit = finished[id][0].toMap();
+            QCOMPARE(hit["entityId"].toUInt(), ball->entityId());
+            QVERIFY(hit.contains("primitiveId") && hit.contains("barycentric"));
+            QVERIFY(hit["hasNormal"].toBool());
+        }
+        QVERIFY(typed[0].nearest() && typed[0].nearest()->as<mvx::MeshPickDetail>());
+
+        view->setHoverPicking(true);
+        for (int i = 0; i < 20; ++i)
+            QTest::mouseMove(window, QPoint(int(cx) - 10 + i, int(cy)));
+        QTRY_VERIFY_WITH_TIMEOUT(!hovers.isEmpty(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!hovers.last().isEmpty(), 10000);
+        QCOMPARE(hovers.last()[0].toMap()["entityId"].toUInt(), ball->entityId());
+        QVERIFY(hovers.size() <= 20);
+
+        // closing the view with picks outstanding delivers nothing and does not crash
+        for (int i = 0; i < 4; ++i)
+            view->pickDetailed(cx, cy);
+        QTest::qWait(1);
+        root.reset();
+        QTest::qWait(50);
+        QCOMPARE(g_validationMessages.load(), 0);
+    }
 };
 
 QTEST_MAIN(TstQtQuick)

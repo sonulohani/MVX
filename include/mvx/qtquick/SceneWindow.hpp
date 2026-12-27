@@ -6,12 +6,17 @@
 
 #pragma once
 
+#include <memory>
+#include <mutex>
 #include <QPointer>
+#include <QSet>
+#include <QVariant>
 #include <QVector3D>
 #include <utility>
 #include <vector>
 #include <QtQuick/QQuickRhiItem>
 
+#include <mvx/picking/PickingSystem.hpp>
 #include <mvx/qtquick/Export.hpp>
 #include <mvx/qtquick/Session.hpp>
 
@@ -24,6 +29,10 @@ namespace mvx::qtquick {
 /// Mouse input: left drag orbits, right drag pans, wheel zooms (disable with
 /// `interactive: false` to drive `session.orbit` yourself). A press and release without noticeable movement
 /// also emits `clicked`, for example to pick points on a mesh.
+///
+/// Picking (docs/picking_system.md) runs on the GPU and is answered asynchronously on the GUI thread; several
+/// picks are recorded per frame and nothing waits for the GPU. Positions are given in item coordinates and
+/// converted to device pixels here, so high-DPI windows need no care.
 class MVX_QTQUICK_EXPORT SceneWindow : public QQuickRhiItem {
     Q_OBJECT
     Q_PROPERTY(mvx::qtquick::Session* session READ session WRITE setSession NOTIFY sessionChanged)
@@ -33,6 +42,11 @@ class MVX_QTQUICK_EXPORT SceneWindow : public QQuickRhiItem {
     /// Problems the scene update dropped data for (for example invalid CSG tools), one per line; empty when none.
     /// The same messages are logged. Rendering continues without the dropped operands.
     Q_PROPERTY(QString sceneError READ sceneError NOTIFY sceneErrorChanged)
+    /// Pick under the mouse while it moves (also while a button is held, for dragging) and report it as `hovered`.
+    /// Only the newest position waits for a frame.
+    Q_PROPERTY(bool hoverPicking READ hoverPicking WRITE setHoverPicking NOTIFY hoverPickingChanged)
+    /// What hover picking and pickDetailed() look for by default: a combination of the Pick... values.
+    Q_PROPERTY(int pickTargets READ pickTargets WRITE setPickTargets NOTIFY pickTargetsChanged)
     Q_PROPERTY(int framesRendered READ framesRendered NOTIFY framesRenderedChanged)
     /// GPU memory MVX tracks on the scene graph's device, summed over all SceneWindows (a mesh or volume shown
     /// in several views is counted once). Updated with the frame count.
@@ -55,6 +69,17 @@ class MVX_QTQUICK_EXPORT SceneWindow : public QQuickRhiItem {
     Q_PROPERTY(qulonglong aBufferTruncatedPixels READ aBufferTruncatedPixels NOTIFY gpuStatsChanged)
     Q_PROPERTY(qulonglong aBufferBytes READ aBufferBytes NOTIFY gpuStatsChanged)
 public:
+    /// The bits of mvx::PickTargets.
+    enum Target {
+        PickMeshes = 1,
+        PickCsg = 2,
+        PickVolumes = 4,
+        PickAnnotations = 8,
+        PickCustom = 16,
+        PickEverything = 31
+    };
+    Q_ENUM(Target)
+
     explicit SceneWindow(QQuickItem* parent = nullptr);
     ~SceneWindow() override;
 
@@ -80,6 +105,18 @@ public:
     /// asynchronously, on a later frame, as `picked` with the same id. Nothing is ray cast on the CPU:
     /// the render thread rasterizes the scene through the clicked pixel and reads back the surface point.
     Q_INVOKABLE int pick(qreal x, qreal y);
+    /// Like pick(), with up to `maxHits` results of everything in `targets` (0: the `pickTargets` property),
+    /// reported as `pickFinished` (QML) and `pickCompleted` (C++).
+    Q_INVOKABLE int pickDetailed(qreal x, qreal y, int maxHits = 1, int targets = 0);
+    /// Drops a request: no signal is emitted for it. False when it is not outstanding.
+    Q_INVOKABLE bool cancelPick(int requestId);
+    /// Counters of this view's picking (submitted, completed, pending, gpuMilliseconds ...), as of the last frame.
+    Q_INVOKABLE QVariantMap pickingStatistics() const { return m_pickStats; }
+
+    [[nodiscard]] bool hoverPicking() const noexcept { return m_hoverPicking; }
+    void setHoverPicking(bool on);
+    [[nodiscard]] int pickTargets() const noexcept { return m_pickTargets; }
+    void setPickTargets(int targets);
 
 signals:
     void sessionChanged();
@@ -98,6 +135,17 @@ signals:
     /// `normal` the world-space outward normal of the result solid (valid when `hasNormal`; CSG hits only).
     /// For CSG hits `entityId` of `picked` is the base entity.
     void pickedSurface(int requestId, int surface, uint toolId, const QVector3D& normal, bool hasNormal);
+    /// Result of pickDetailed(): the hits, nearest first, each a map with `entityId`, `surface` (mvx::PickSurface),
+    /// `position`, `distance`, `normal`/`hasNormal` and, by kind, `primitiveId`, `vertexId`, `barycentric`,
+    /// `localPosition`; `patientPosition`, `voxel`, `voxelIndex`, `storedValue`, `value`; `toolId`,
+    /// `surfaceClass`; `part`, `element`, `screenDistance`.
+    void pickFinished(int requestId, const QVariantList& hits);
+    /// The same for C++, with the complete typed result.
+    void pickCompleted(int requestId, const mvx::PickResult& result);
+    /// What is under the mouse (hoverPicking), in the format of pickFinished.
+    void hovered(int requestId, const QVariantList& hits);
+    void hoverPickingChanged();
+    void pickTargetsChanged();
 
 protected:
     QQuickRhiItemRenderer* createRenderer() override;
@@ -105,6 +153,7 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
+    void hoverMoveEvent(QHoverEvent* event) override;
 
 private:
     friend class SceneWindowRenderer;
@@ -118,9 +167,26 @@ private:
     void reportRenderState(const QString& error, const QString& sceneError, int frames, const GpuStats& gpu); // GUI thread (queued from the renderer)
     GpuStats m_gpu;
     struct PickRequest {
+        enum class Kind { Legacy, Detailed, Hover };
         int id;
         QPointF pos; ///< item coordinates
+        Kind kind = Kind::Legacy;
+        int targets = PickEverything;
+        int maxHits = 1;
     };
+    /// Where the render thread sends answers: cleared when the item dies.
+    struct PickRelay {
+        std::mutex mutex;
+        SceneWindow* target = nullptr;
+    };
+    void queuePick(const PickRequest& request);
+    void hoverAt(const QPointF& pos);
+    void deliverPick(int id, PickRequest::Kind kind, const mvx::PickResult& result); // GUI thread
+    std::shared_ptr<PickRelay> m_relay;
+    QSet<int> m_outstanding;
+    QVariantMap m_pickStats;
+    bool m_hoverPicking = false;
+    int m_pickTargets = PickEverything;
     std::vector<PickRequest> takePickRequests() { return std::exchange(m_pickRequests, {}); } // render thread, in synchronize()
     std::vector<PickRequest> m_pickRequests;
     int m_nextPickId = 1;
@@ -135,3 +201,5 @@ private:
 };
 
 } // namespace mvx::qtquick
+
+Q_DECLARE_METATYPE(mvx::PickResult)
