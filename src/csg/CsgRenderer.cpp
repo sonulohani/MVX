@@ -596,6 +596,45 @@ bool CsgRenderer::pick(const RendererPickRequest& request, RendererPickCallback 
     return d->picker.pick(request, snaps.front(), std::move(done));
 }
 
+bool CsgRenderer::pickHits(const RendererPickRequest& request, RendererPickHitsCallback done)
+{
+    const auto& snaps = request.snapshot.items<CsgSnapshot>();
+    if (snaps.empty())
+        return false;
+    CsgSnapshot snap = snaps.front();
+    if (request.query.transparency == PickTransparency::SkipTranslucent)
+        std::erase_if(snap.bases, [&](const CsgBaseItem& b) { return b.opacity < request.query.opaqueThreshold; });
+
+    // The resolve shader yields the nearest surface of everything it is given: for several hits, give it one
+    // base at a time.
+    std::vector<CsgSnapshot> groups;
+    if (request.query.maxHits > 1) {
+        for (const CsgBaseItem& b : snap.bases)
+            groups.push_back({snap.maxLayers, snap.fragmentsPerPixel, {b}});
+    } else {
+        groups.push_back(std::move(snap));
+    }
+
+    struct Gather {
+        std::size_t pending = 0;
+        std::vector<PickHit> hits;
+        RendererPickHitsCallback done;
+    };
+    auto gather = std::make_shared<Gather>();
+    gather->done = std::move(done);
+    for (const CsgSnapshot& group : groups) {
+        const bool recorded = d->picker.pick(request, group, [gather](std::optional<PickHit> hit) {
+            if (hit)
+                gather->hits.push_back(std::move(*hit));
+            if (--gather->pending == 0)
+                gather->done(std::move(gather->hits));
+        });
+        if (recorded)
+            ++gather->pending; // readbacks complete later, never during recording
+    }
+    return gather->pending > 0;
+}
+
 void CsgRenderer::finishFrame(rhi::CommandBuffer* cb)
 {
     if (!d->active || !d->gfx)

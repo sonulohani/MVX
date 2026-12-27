@@ -43,6 +43,10 @@ public:
     void releaseResources(GraphicsContext& graphics) override;
     /// Picks the visible CSG result at a pixel (docs/gpu_csg.md, "Picking"); see IRenderer::pick().
     [[nodiscard]] bool pick(const RendererPickRequest& request, RendererPickCallback done) override;
+    /// With `maxHits > 1` one hit per CSG base under the pixel (the visible surface of its result);
+    /// PickTransparency::SkipTranslucent leaves translucent bases out. docs/picking_system.md.
+    [[nodiscard]] bool pickHits(const RendererPickRequest& request, RendererPickHitsCallback done) override;
+    [[nodiscard]] PickTargets pickTargets() const override { return PickTargets::Csg; }
 
     /// Called by the engine after the frame's passes (outside a render pass): schedules the counter readback.
     void finishFrame(rhi::CommandBuffer* commandBuffer) override;

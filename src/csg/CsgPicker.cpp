@@ -367,6 +367,16 @@ bool CsgPicker::pick(const RendererPickRequest& req, const CsgSnapshot& snap, Re
                                               : PickSurface::CsgBase;
                 if (r.info[3] != 0u && r.info[3] <= operandEntities.size())
                     h.tool = operandEntities[r.info[3] - 1u];
+                CsgPickDetail detail;
+                detail.base = h.entity;
+                detail.tool = h.tool;
+                // cut and paint-interior surfaces are the tool's mesh, the others the base's
+                detail.surfaceOwner = r.info[1] == 1u ? h.entity : h.tool;
+                detail.surfaceClass = r.info[1] == 2u   ? CsgSurfaceClass::Cut
+                                      : r.info[1] == 3u ? CsgSurfaceClass::PaintInterior
+                                      : h.tool.isNull() ? CsgSurfaceClass::Original
+                                                        : CsgSurfaceClass::Painted;
+                h.detail = detail;
                 hit = h;
             }
         }
