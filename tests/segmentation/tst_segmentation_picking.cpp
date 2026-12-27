@@ -524,6 +524,42 @@ private slots:
         MVX_VERIFY_CLEAN(rig);
     }
 
+    void sourceImageCopiesElsewhereDoNotMisregister()
+    {
+        MVX_SEG_OR_SKIP(rig);
+        const VolumeGeometry g = centred({4, 4, 4}, {10, 10, 10});
+        std::vector<std::int16_t> image;
+        for (int n = 0; n < 64; ++n)
+            image.push_back(std::int16_t(n % 4)); // the value is the i index
+        const auto ct = rig.volumes->add(ImageVolume::create(g, image).value()).value();
+        const auto h = rig.addLabels(g, std::vector<std::uint8_t>(64, 1));
+        SegmentationComponent c;
+        c.labels = h;
+        c.sourceVolume = ct;
+        c.mode = SegmentationViewMode::Slice;
+        rig.addSegmentation(c);
+        const auto copy = [&](double x) {
+            VolumeComponent v;
+            v.volume = ct;
+            v.mode = VolumeRenderMode::Slice;
+            const Entity e = rig.scene.createEntity("copy");
+            rig.scene.addComponent<VolumeComponent>(e, v);
+            rig.scene.setLocalTransform(e, Transform::fromTranslation({x, 0, 0}));
+            return e;
+        };
+        const auto value = [&] {
+            const auto hits = rig.pickSeg(PickRig::pixelAt(5, 0.5)); // i = 2
+            return hits.empty() ? std::optional<double>() : seg(hits[0]).sourceImageValue;
+        };
+        QCOMPARE(value(), std::optional<double>(2)); // not shown at all: registered with the labels
+        const Entity first = copy(-10);              // the only copy: its transform is the registration
+        QCOMPARE(value(), std::optional<double>(3));
+        copy(30);                                    // two different placements: neither is guessed
+        QCOMPARE(value(), std::optional<double>(2));
+        rig.scene.setLocalTransform(first, Transform{}); // one shares the transform
+        QCOMPARE(value(), std::optional<double>(2));
+    }
+
     void labelsVolumeHitsOnRequest()
     {
         MVX_SEG_OR_SKIP(rig);

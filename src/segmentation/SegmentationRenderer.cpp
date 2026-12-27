@@ -89,6 +89,35 @@ struct Source {
     std::uint64_t sortKey = 0;                 ///< draw order: the larger is on top
 };
 
+/// The drawn copy of the image `item` segments, whose transform registers the two: the one on the same entity, else
+/// one with the same transform, else the only placement there is (among those in this view, or anywhere when none is
+/// in this view). nullptr when the image is drawn in several other places: it is then taken to be registered with the
+/// label map, rather than guessing one of them.
+const VolumeItem* shownSource(const SceneRenderData& snapshot, const RenderView& view, const SegmentationItem& item)
+{
+    const VolumeItem* sameWorld = nullptr;
+    const VolumeItem* only[2]{};  // [visible here], [anywhere]
+    bool several[2]{};
+    for (const VolumeItem& v : snapshot.items<VolumeItem>()) {
+        if (!(v.volume == item.sourceVolume))
+            continue;
+        if (v.entity == item.entity)
+            return &v;
+        const bool here = (v.layerMask & view.layerMask) != 0;
+        if (v.world.m == item.world.m && (!sameWorld || here))
+            sameWorld = &v;
+        for (const int set : {here ? 0 : 1, 1}) {
+            if (only[set] && !(only[set]->world.m == v.world.m))
+                several[set] = true;
+            only[set] = &v;
+        }
+    }
+    if (sameWorld)
+        return sameWorld;
+    const int set = only[0] ? 0 : 1;
+    return several[set] ? nullptr : only[set];
+}
+
 /// The visible segmentations of `snapshot` in `view`, bottom to top.
 std::vector<Source> gather(const SceneRenderData& snapshot, const RenderView& view, const ILabelVolumeProvider& labels,
                            const IVolumeProvider* images)
@@ -111,16 +140,7 @@ std::vector<Source> gather(const SceneRenderData& snapshot, const RenderView& vi
                 s.geometry = s.geometry.convertedTo(s.image->geometry().frame);
         }
         if (item.sourceVolume.isValid()) {
-            int best = 0;
-            for (const VolumeItem& v : snapshot.items<VolumeItem>()) {
-                if (!(v.volume == item.sourceVolume))
-                    continue;
-                const int score = v.entity == item.entity ? 3 : (v.layerMask & view.layerMask) != 0 ? 2 : 1;
-                if (score > best) {
-                    best = score;
-                    shown = &v;
-                }
-            }
+            shown = shownSource(snapshot, view, item);
             if (shown)
                 imageWorld = shown->world;
         }
