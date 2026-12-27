@@ -17,6 +17,9 @@ foreach(_entry IN LISTS _mvx_api_modules)
     endif()
     file(GLOB_RECURSE _headers RELATIVE "${PROJECT_SOURCE_DIR}/include"
          "${PROJECT_SOURCE_DIR}/include/mvx/${_dir}/*.hpp")
+    if(_dir STREQUAL "qtquick" AND NOT TARGET MVX::Segmentation)
+        list(REMOVE_ITEM _headers mvx/qtquick/SegmentationViews.hpp) # not part of this configuration
+    endif()
     set(_sources "")
     foreach(_h IN LISTS _headers)
         string(MAKE_C_IDENTIFIER "${_h}" _id)
