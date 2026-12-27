@@ -14,6 +14,7 @@
 
 #include <mvx/rendering/MeshRenderer.hpp>
 
+#include <cmath>
 #include <cstdio>
 
 int main(int argc, char** argv)
@@ -85,6 +86,26 @@ int main(int argc, char** argv)
     if (!stats) {
         std::fprintf(stderr, "render: %s\n", stats.error().message.c_str());
         return 1;
+    }
+    // Pick at the landmark's projection: the application's renderer answers through the same API as MVX's.
+    {
+        const mvx::Vec3 at = mvx::transformPoint(scene.getWorldTransform(landmark), {0, 0, 0});
+        const mvx::CameraComponent component{};
+        const double half = std::tan(component.fovY * 0.5);
+        const mvx::Vec3 v = at - mvx::Vec3{0, 0, 320}; // the camera looks down -Z
+        mvx::PickOptions options;
+        options.viewport = mvx::Size(800, 600);
+        options.pixel = mvx::Point(int((1.0 + v.x / (-v.z * half * 800.0 / 600.0)) * 400.0),
+                                   int((1.0 - v.y / (-v.z * half)) * 300.0));
+        auto hit = engine.pickPoint(engine.extract(scene), camera, options);
+        if (hit && hit.value()) {
+            if (const auto* custom = hit.value()->as<mvx::CustomPickDetail>())
+                std::printf("picked landmark %d, radius %.1f\n", int(custom->element), std::any_cast<float>(custom->data));
+            else
+                std::printf("picked entity %u\n", hit.value()->entity.id);
+        } else {
+            std::printf("nothing under the landmark's pixel\n");
+        }
     }
     std::printf("passes=%u draws=%u uploads=%u validation=%d\n", stats.value().passesExecuted,
                 stats.value().drawCalls, stats.value().meshUploads, int(engine.graphics().validationMessageCount()));

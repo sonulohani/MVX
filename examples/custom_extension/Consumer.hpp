@@ -42,6 +42,10 @@ public:
     void prepare(const mvx::RenderScene& scene, mvx::FramePrepareContext& context) override;
     void render(mvx::RenderContext& context, const mvx::RenderQueue& queue) override;
     void releaseResources(mvx::GraphicsContext& graphics) override;
+    /// The renderer's own GPU picking (docs/picking_system.md, "Custom renderers"): one hit per landmark under
+    /// the pixel, with a CustomPickDetail whose element is the landmark's index and data its radius.
+    [[nodiscard]] bool pickHits(const mvx::RendererPickRequest& request, mvx::RendererPickHitsCallback done) override;
+    [[nodiscard]] std::uint64_t pickMemoryBytes() const override;
 
 private:
     struct Impl;
