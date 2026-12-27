@@ -124,8 +124,10 @@ pickable. Operand meshes are never reported as ordinary meshes.
 With translucent bases, or several bases, the hit is the **nearest result surface** (the first layer of the stack),
 whatever its opacity, like ordinary translucent meshes.
 
-How it works: `IRenderer::pick()` is an optional hook; the engine calls it for every registered renderer after
-recording the mesh picker and keeps the hit nearest to the camera (view depth). `CsgRenderer::pick` (`CsgPicker`)
+In the unified system ([picking_system.md](picking_system.md)) a CSG hit also carries `CsgPickDetail`, and a query
+with `maxHits > 1` returns the visible surface of each base under the pixel.
+
+How it works: the engine asks every registered renderer after recording the mesh picker and orders all hits. `CsgRenderer::pick` (`CsgPicker`)
 rasterizes all operands of the visible bases, both faces and without a depth test, through the view projection
 cropped to the pixel into a one-pixel fragment list (`csg_pick_collect`). A second 1x1 pass (`csg_pick_resolve`)
 runs the surface logic of the resolve pass for that pixel (a copy of `csg_resolve.frag`: keep the two in sync) and
@@ -164,8 +166,8 @@ O(triangles), meant for single picks.
   of a translucent stack is tested against the stack's nearest surface only (collection itself is per-fragment,
   so geometry hidden by ordinary opaque meshes does not contribute).
 * View clip planes are not applied to CSG operands (they would break the parity), nor to CSG picks; layer masks are.
-* CSG picks report the nearest result surface only; surfaces hidden behind it in a translucent stack cannot be
-  picked, and the pick uses a 1-sample target, so on silhouettes it can differ from a multisampled image by a pixel.
+* CSG picks report the nearest result surface of each base only; surfaces behind it in a translucent stack of the
+  same base cannot be picked, and the pick uses a 1-sample target, so on silhouettes it can differ from a multisampled image by a pixel.
 * Silhouettes are not anti-aliased even with MSAA (one record per pixel and surface; depth/colour are per pixel).
 * Needs a device with fragment stores and atomics and buffer readback (Vulkan: `fragmentStoresAndAtomics`); if
   pipeline creation fails an error is logged and operands are not drawn.

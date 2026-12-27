@@ -86,9 +86,9 @@ view. Do not mutate the scene from other threads.
 ## Known limitations
 
 * GPU picking: `SceneWindow.pick(x, y)` returns a request id; the `picked(requestId, hit, point, entityId)`
-  signal delivers the world-space surface point a frame or two later (`entityId` matches `MeshView.entityId`).
-  It runs on the render thread via `Engine::pickHosted`; one pick is recorded per frame, extra requests queue.
-  `SceneWindow.clicked` reports clicks to pick from.
+  signal answers on a later frame. `pickDetailed`, hover picking and cancellation are described in
+  [picking_system.md](picking_system.md#qt-quick). Picks run on the render thread through `MVX::Picking`, several
+  per frame. `SceneWindow.clicked` reports clicks to pick from.
 * `MeshView` supports primitives only; load other meshes through
   `Session::meshLibrary()` and `Session::scene()` directly.
 * Windows of *different* `QQuickWindow`s that use the same `VkDevice` share it only when their render

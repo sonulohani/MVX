@@ -144,3 +144,8 @@ Everything that belongs to a Vulkan device rather than to a view lives in a refe
 * Upload ordering: the view that needs a resource first records the upload into its frame; the entry is stamped
   with `rhi::Device::recordingStamp()` and other views use it once `isAvailable(stamp)` (see ADR-0014).
 * Threads: caches are mutex protected; the device is single-threaded, so views sharing it render one after the other.
+
+## Picking
+
+Pick targets and uniform buffers belong to the view (engine and renderers); readback buffers are pooled per device
+(at most 32 MiB kept) and retired with their frame. See [picking_system.md](picking_system.md#resources).

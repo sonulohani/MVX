@@ -54,3 +54,8 @@ Planned behind `MVX_ENABLE_NATIVE_VULKAN_INTEROP`; not built in this iteration.
 * Release GPU resources in `releaseResources`; it is called before the graphics
   context goes away or is recreated.
 * Built-in `MeshRenderer`/`OpaquePass` use only the interfaces shown here.
+
+## Picking
+
+A renderer makes what it draws pickable by overriding `IRenderer::pickHits` (and `pickTargets`,
+`pickMemoryBytes`); see [picking_system.md](picking_system.md#custom-renderers) and `examples/custom_extension`.

@@ -28,7 +28,7 @@ work lands.
 * `SceneExtractor` extracts incrementally (see ADR-0004): the engine feeds it the scene's change
   set and only changed entities and their subtrees are redone. Whole-scene extractors (CSG) still run
   on every extraction.
-* MSAA and weighted blended OIT (and depth peeling) are mutually exclusive (they fall back to sorted blending on a multisampled target); the A-buffer works with MSAA. Picking is mesh-only and not available inside host frames.
+* MSAA and weighted blended OIT (and depth peeling) are mutually exclusive (they fall back to sorted blending on a multisampled target); the A-buffer works with MSAA. Picking covers meshes, CSG, volumes, annotations and custom renderers, also inside host frames; see the limitations in [picking_system.md](picking_system.md).
 * Built in: `OpaquePass`, `TransparentPass` (alpha-blended meshes, back to front)
   and `MeshRenderer`. No volume or compute pass is provided yet (the
   graph supports them). Only the view colour/depth attachments can be bound by
@@ -37,7 +37,7 @@ work lands.
   renderbuffer contents between passes.
 * Install/export is supported (`MVX_INSTALL=ON`) but requires an installed EnTT;
   a FetchContent copy cannot be exported.
-* Native Vulkan interop and `Picking` (as a module) are designed but not built.
+* Native Vulkan interop is designed but not built.
 * Phase 8 leftovers: GPU uploads still happen on the render thread inside the frame (no transfer queue); only mesh
   vertex preparation can run on a worker, and volume uploads are not asynchronous. Pipelines are cached per device
   (and persisted) but not pooled by description beyond that; the render graph still allocates each transient

@@ -44,6 +44,11 @@ Presets are in [CMakePresets.json](CMakePresets.json) (`debug`, `release`,
 `multi`, ...). On Windows run from a developer prompt (or any shell with the MSVC
 environment).
 
+## Picking
+
+GPU picking of meshes, volumes and MPR slices, CSG results, annotations and custom renderers, synchronous or
+asynchronous (`MVX::Picking`): [docs/picking_system.md](docs/picking_system.md).
+
 ## Consuming
 
 ```cmake

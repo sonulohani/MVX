@@ -31,6 +31,12 @@ Add a new example by creating `examples/native/<name>/` (see `mesh_viewer/CMakeL
 Mouse (over the 3D view only): left drag orbit, right/middle drag pan, wheel zoom; a click without moving
 calls `onClick`. Esc quits.
 
+## Picking
+
+`picking_viewer/` hovers asynchronously over meshes (triangle, barycentrics, normal), a CT volume and its MPR
+slices, CSG, a polyline and a gizmo; click places a landmark. `mvx_native_picking_viewer report` picks a fixed set
+of points, prints the results and exits.
+
 ## Testing without a human
 
 `--screenshot out.png [--frames N]` renders N frames (default 5), writes the window image (including the

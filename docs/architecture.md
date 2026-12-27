@@ -29,7 +29,7 @@ Dependencies flow downwards only. A lower layer never names a higher one.
 
 | Layer | Modules (built now) | Planned |
 |---|---|---|
-| Medical visualization | – | `Medical`, `Volume`, `Imaging`, `Picking` |
+| Medical visualization | – | `Medical`, `Volume`, `Imaging`, `Picking` ([picking](picking_system.md)) |
 | Scene and data | `Scene`, `Geometry` | – |
 | Rendering | `Rendering` | – |
 | Graphics | `Graphics` | native Vulkan interop (opt-in) |

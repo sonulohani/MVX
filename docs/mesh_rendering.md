@@ -38,26 +38,12 @@ is checked against `QRhi::supportedSampleCounts()` when the target is created.
 
 ## GPU picking
 
-`Engine::pick(snapshot, camera, PickOptions{viewport, pixel, layerMask, clipPlanes})`
-returns the entity visible at a pixel (top-left origin) or `nullopt`;
-`Engine::pickPoint` also returns the world-space surface point (`PickHit`).
-`MeshPicker` renders each mesh item into a 1x1 RGBA32F target through a projection
-cropped to that pixel; the fragment shader writes the world position (rgb) and the
-item id (a), and one readback returns both. The point therefore comes from the GPU
-rasterizer and depth test (no CPU ray casting), and the cost is independent of
-viewport size. The point has float precision.
-
-`PickHit` also carries `surface` (`PickSurface::Mesh` for ordinary meshes), `tool`, `normal` and `hasNormal`;
-they are only filled for non-mesh results such as CSG (see docs/gpu_csg.md, "Picking"). Engine picking calls the
-optional `IRenderer::pick()` hook of every registered renderer after the mesh picker and returns the hit nearest to
-the camera, so custom renderers can take part. For triangle id, barycentric coordinates, nearest vertex and
-mesh-space position of a hit use the CPU helper `pickSurfaceCoordinates(hit, snapshot, meshProvider)`
-(`<mvx/rendering/PickCoordinates.hpp>`); it does a brute-force nearest-triangle search over the mesh data.
-
-`Engine::pickHosted(snapshot, camera, options, commandBuffer, callback)` records the same
-pass into a host frame (Qt Quick) and answers through the callback once the host's
-readback completes (a later frame, render thread). One pick per frame: the picker's target
-and uniform buffers are shared. `MeshPicker::record` is the lowest-level API.
+`Engine::pick(snapshot, camera, PickOptions{viewport, pixel, layerMask, clipPlanes})` returns the entity at a
+pixel; `pickPoint` the whole `PickHit`: position, normal and a `MeshPickDetail` (triangle, barycentrics, nearest
+vertex, local position and normal). The mesh picker renders through a projection cropped to the pixel, so
+nothing is searched on the CPU. `pickSurfaceCoordinates` (`<mvx/rendering/PickCoordinates.hpp>`) uses the hit's
+triangle. Multi-hit, asynchronous requests and the other renderers are described in
+[picking_system.md](picking_system.md).
 
 ## Weighted blended OIT
 

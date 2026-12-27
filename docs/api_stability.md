@@ -14,7 +14,7 @@ MVX follows [semantic versioning](https://semver.org). The API is **frozen from 
 Within the public headers there are two tiers:
 
 * **Stable** (additive-only until 1.0, then semver): `core`, `geometry`, `scene`, `imaging`, `medical`, `engine`
-  (`Engine`, `EngineBuilder`, `EngineConfig`), `annotation`, `csg`, `volume`, `qtquick`, `glfw`, `imgui`, and in
+  (`Engine`, `EngineBuilder`, `EngineConfig`), `annotation`, `picking`, `csg`, `volume`, `qtquick`, `glfw`, `imgui`, and in
   `rendering` the extension interfaces documented in [extension_api.md](extension_api.md) (`IRenderer`,
   `SceneExtractor` and the `addExtractor`/`addRenderer` registration, render passes, `FramePrepareContext`,
   `RenderContext`).
