@@ -592,7 +592,8 @@ private slots:
             if (z > 0) {
                 QCOMPARE(r.value()->entity, plain);
                 QCOMPARE(r.value()->surface, PickSurface::Mesh);
-                QVERIFY(!r.value()->hasNormal);
+                QVERIFY(r.value()->hasNormal);
+                QVERIFY(std::abs(r.value()->normal.z - 1.0) < 1e-3);
                 QVERIFY(std::abs(r.value()->position.z - (z + 10.0)) < 1e-2);
             } else {
                 QCOMPARE(r.value()->entity, base);

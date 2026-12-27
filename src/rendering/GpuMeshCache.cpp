@@ -243,8 +243,8 @@ const GpuMesh* GpuMeshCache::acquire(MeshHandle handle, rhi::ResourceUpdateBatch
     }
 
     rhi::Device* rhi = m_device;
-    auto vb = adopt(rhi->newBuffer(rhi::Buffer::Immutable, rhi::Buffer::VertexBuffer, vbytes));
-    auto ib = adopt(rhi->newBuffer(rhi::Buffer::Immutable, rhi::Buffer::IndexBuffer, ibytes));
+    auto vb = adopt(rhi->newBuffer(rhi::Buffer::Immutable, rhi::Buffer::VertexBuffer | rhi::Buffer::StorageBuffer, vbytes));
+    auto ib = adopt(rhi->newBuffer(rhi::Buffer::Immutable, rhi::Buffer::IndexBuffer | rhi::Buffer::StorageBuffer, ibytes));
     if (!vb->create() || !ib->create()) {
         m_log.error("GPU buffer creation failed for a mesh");
         return nullptr;

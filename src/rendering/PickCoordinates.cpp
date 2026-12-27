@@ -56,7 +56,11 @@ Closest closestOnTriangle(const Vec3& p, const Vec3& a, const Vec3& b, const Vec
 
 } // namespace
 
-std::optional<PickSurfaceCoordinates> surfaceCoordinates(const Mat4& world, const TriangleMesh* mesh, const Vec3& worldPoint)
+namespace {
+
+/// surfaceCoordinates() over the triangles [first, last).
+std::optional<PickSurfaceCoordinates> coordinates(const Mat4& world, const TriangleMesh* mesh, const Vec3& worldPoint,
+                                                  std::size_t first, std::size_t last)
 {
     const auto inv = inverse(world);
     if (!inv)
@@ -69,7 +73,7 @@ std::optional<PickSurfaceCoordinates> surfaceCoordinates(const Mat4& world, cons
     double best = std::numeric_limits<double>::infinity();
     std::size_t bestTri = 0;
     Closest bestClosest{};
-    for (std::size_t t = 0; t < mesh->triangleCount(); ++t) {
+    for (std::size_t t = first; t < std::min(last, mesh->triangleCount()); ++t) {
         const std::uint32_t i0 = mesh->indices[3 * t], i1 = mesh->indices[3 * t + 1], i2 = mesh->indices[3 * t + 2];
         if (i0 >= mesh->positions.size() || i1 >= mesh->positions.size() || i2 >= mesh->positions.size())
             continue;
@@ -112,6 +116,13 @@ std::optional<PickSurfaceCoordinates> surfaceCoordinates(const Mat4& world, cons
     return out;
 }
 
+} // namespace
+
+std::optional<PickSurfaceCoordinates> surfaceCoordinates(const Mat4& world, const TriangleMesh* mesh, const Vec3& worldPoint)
+{
+    return coordinates(world, mesh, worldPoint, 0, std::numeric_limits<std::size_t>::max());
+}
+
 std::optional<PickSurfaceCoordinates> pickSurfaceCoordinates(const PickHit& hit, const SceneRenderData& snapshot,
                                                              const IMeshProvider* meshes)
 {
@@ -119,6 +130,9 @@ std::optional<PickSurfaceCoordinates> pickSurfaceCoordinates(const PickHit& hit,
         if (m.entity != hit.entity)
             continue;
         const std::shared_ptr<const TriangleMesh> data = meshes ? meshes->mesh(m.mesh) : nullptr;
+        // A GPU mesh hit names its triangle: no search over the mesh.
+        if (const auto* d = hit.as<MeshPickDetail>(); d && d->mesh == m.mesh && data && d->primitive < data->triangleCount())
+            return coordinates(m.worldDouble, data.get(), hit.position, d->primitive, d->primitive + 1);
         return surfaceCoordinates(m.worldDouble, data.get(), hit.position);
     }
     return std::nullopt;

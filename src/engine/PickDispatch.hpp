@@ -6,16 +6,18 @@
 
 #pragma once
 
-#include <mvx/rendering/MeshPicker.hpp>
-#include <mvx/rendering/Renderer.hpp>
+#include <functional>
+#include <vector>
+
+#include <mvx/engine/Engine.hpp>
 
 namespace mvx {
 
-/// Records a pick into `cb`: the mesh picker plus IRenderer::pick() of every registered renderer. `done` runs once,
-/// after the last readback completed, with the hit nearest to the camera (ties go to the mesh picker, as in
-/// rendering, where ordinary opaque meshes are drawn first and the depth test is `Less`).
+/// Records the pick of one query: the mesh picker and every renderer whose pickTargets() the query includes.
+/// `done` runs once, when all of them have answered, with the merged, ordered hits.
 [[nodiscard]] Result<void> recordPick(MeshPicker& meshPicker, RendererRegistry& renderers, GraphicsContext& graphics,
                                       GpuMeshCache& meshes, const SceneRenderData& snapshot, const RenderView& view,
-                                      Point pixel, rhi::CommandBuffer* cb, MeshPicker::Callback done);
+                                      Point pixel, const PickQuery& query, rhi::CommandBuffer* cb,
+                                      std::function<void(PickAnswer)> done);
 
 } // namespace mvx

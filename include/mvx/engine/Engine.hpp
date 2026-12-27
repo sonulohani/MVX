@@ -55,6 +55,15 @@ struct PickOptions {
     Point pixel;     ///< top-left origin
     std::uint32_t layerMask = 0xFFFFFFFFu;
     std::vector<ClipPlane> clipPlanes;   ///< same meaning as RenderOptions::clipPlanes
+    /// What to pick and how. The default targets are meshes, CSG and custom renderers, as before volumes and
+    /// annotations became pickable; set PickTargets::All to include those.
+    PickQuery query = PickQuery::forTargets(PickTargets::Geometry);
+};
+
+/// The outcome of one pick recorded with Engine::pickHitsHosted().
+struct PickAnswer {
+    std::vector<PickHit> hits; ///< ordered by pickHitBefore(), at most PickQuery::maxHits
+    bool failed = false;       ///< a readback did not happen (device lost)
 };
 
 class MVX_ENGINE_EXPORT Engine {
@@ -137,6 +146,20 @@ public:
     [[nodiscard]] Result<void> pickHosted(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
                                           const PickOptions& options, rhi::CommandBuffer* commandBuffer,
                                           MeshPicker::Callback done);
+
+    /// Like pickPoint(), but returns up to options.query.maxHits hits, ordered by pickHitBefore().
+    [[nodiscard]] Result<std::vector<PickHit>> pickHits(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
+                                                        const PickOptions& options);
+
+    /// Like pickHosted(), for all hits. Records into `commandBuffer`, which may belong to a host frame or to a
+    /// frame of this engine's GraphicsContext (outside any render pass); `done` runs when that frame's readbacks
+    /// complete. Any number of picks may be recorded into one frame.
+    [[nodiscard]] Result<void> pickHitsHosted(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
+                                              const PickOptions& options, rhi::CommandBuffer* commandBuffer,
+                                              std::function<void(PickAnswer)> done);
+
+    /// GPU memory held for picking (targets and uniform buffers of the mesh picker and the renderers).
+    [[nodiscard]] std::uint64_t pickMemoryBytes() const noexcept;
 
     /// Releases GPU state (renderers, mesh cache) without touching CPU assets;
     /// call before the graphics device goes away or is recreated.

@@ -249,10 +249,13 @@ struct RendererPickRequest {
     const RenderView& view;
     Point pixel;
     rhi::CommandBuffer* commandBuffer;   ///< outside any render pass; record the pick and its readback here
+    PickQuery query{};                   ///< what to pick and how (targets, tolerance, volume policy ...)
 };
 
 /// Receives a renderer's pick answer: its nearest visible hit at the pixel, or nullopt.
 using RendererPickCallback = std::function<void(std::optional<PickHit>)>;
+/// Receives all hits of a renderer for one query (at most query.maxHits, any order).
+using RendererPickHitsCallback = std::function<void(std::vector<PickHit>)>;
 
 /// Draws a kind of data. Only `render` is mandatory.
 ///
@@ -278,6 +281,21 @@ public:
     /// the engine keeps the hit nearest to the camera among all renderers and the mesh picker. Return false
     /// (the default) when the renderer has nothing to pick; `done` is then never called.
     [[nodiscard]] virtual bool pick(const RendererPickRequest&, RendererPickCallback /*done*/) { return false; }
+    /// The kind of data this renderer picks; it is only asked when the query's targets include it.
+    [[nodiscard]] virtual PickTargets pickTargets() const { return PickTargets::Custom; }
+    /// GPU memory held for picking (profiling).
+    [[nodiscard]] virtual std::uint64_t pickMemoryBytes() const { return 0; }
+    /// Like pick(), for renderers that can report several hits (query.maxHits). The engine calls this one; the
+    /// default forwards to pick(). The same rules apply: return true and run `done` exactly once, or return false.
+    [[nodiscard]] virtual bool pickHits(const RendererPickRequest& request, RendererPickHitsCallback done)
+    {
+        return pick(request, [done = std::move(done)](std::optional<PickHit> hit) {
+            std::vector<PickHit> hits;
+            if (hit)
+                hits.push_back(std::move(*hit));
+            done(std::move(hits));
+        });
+    }
 };
 
 /// Everything a renderer constructor may want to be injected with.

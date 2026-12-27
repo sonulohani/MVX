@@ -329,8 +329,8 @@ Result<RenderView> Engine::pickView(const SceneRenderData& snapshot, Entity came
     return view;
 }
 
-Result<std::optional<PickHit>> Engine::pickPoint(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
-                                                 const PickOptions& options)
+Result<std::vector<PickHit>> Engine::pickHits(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
+                                              const PickOptions& options)
 {
     if (!snapshot)
         return makeError(ErrorCode::InvalidArgument, "null snapshot");
@@ -342,20 +342,27 @@ Result<std::optional<PickHit>> Engine::pickPoint(std::shared_ptr<const SceneRend
     if (!cb)
         return cb.error();
     m_meshCache->beginFrame(m_frameIndex);
-    std::optional<PickHit> hit;
-    bool completed = false;
+    std::optional<PickAnswer> answer;
     auto recorded = recordPick(m_picker, m_renderers, *m_graphics, *m_meshCache, *snapshot, view.value(), options.pixel,
-                               cb.value(), [&](std::optional<PickHit> h) {
-                                        hit = h;
-                                        completed = true;
-                                    });
+                               options.query, cb.value(), [&](PickAnswer a) { answer = std::move(a); });
     if (auto end = m_graphics->endOffscreenFrame(); !end)
         return end.error();
     if (!recorded)
         return recorded.error();
-    if (!completed)
+    if (!answer || answer->failed)
         return makeError(ErrorCode::Unsupported, "the pick readback did not complete");
-    return hit;
+    return std::move(answer->hits);
+}
+
+Result<std::optional<PickHit>> Engine::pickPoint(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
+                                                 const PickOptions& options)
+{
+    auto hits = pickHits(std::move(snapshot), camera, options);
+    if (!hits)
+        return hits.error();
+    if (hits.value().empty())
+        return std::optional<PickHit>{};
+    return std::optional<PickHit>{std::move(hits.value().front())};
 }
 
 Result<std::optional<Entity>> Engine::pick(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
@@ -369,21 +376,40 @@ Result<std::optional<Entity>> Engine::pick(std::shared_ptr<const SceneRenderData
     return std::optional<Entity>{r.value()->entity};
 }
 
-Result<void> Engine::pickHosted(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
-                                const PickOptions& options, rhi::CommandBuffer* commandBuffer,
-                                MeshPicker::Callback done)
+Result<void> Engine::pickHitsHosted(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
+                                    const PickOptions& options, rhi::CommandBuffer* commandBuffer,
+                                    std::function<void(PickAnswer)> done)
 {
     if (!snapshot)
         return makeError(ErrorCode::InvalidArgument, "null snapshot");
-    if (!commandBuffer)
-        return makeError(ErrorCode::InvalidArgument, "pickHosted needs the host's command buffer");
+    if (!commandBuffer || !done)
+        return makeError(ErrorCode::InvalidArgument, "a hosted pick needs the host's command buffer and a callback");
     auto view = pickView(*snapshot, camera, options);
     if (!view)
         return view.error();
     m_meshCache->beginFrame(m_frameIndex);
-    // The snapshot only has to outlive the recording: the picker copies the entities it needs.
+    // The snapshot only has to outlive the recording: the pickers copy what their callbacks need.
     return recordPick(m_picker, m_renderers, *m_graphics, *m_meshCache, *snapshot, view.value(), options.pixel,
-                      commandBuffer, std::move(done));
+                      options.query, commandBuffer, std::move(done));
+}
+
+Result<void> Engine::pickHosted(std::shared_ptr<const SceneRenderData> snapshot, Entity camera,
+                                const PickOptions& options, rhi::CommandBuffer* commandBuffer,
+                                MeshPicker::Callback done)
+{
+    if (!done)
+        return makeError(ErrorCode::InvalidArgument, "pickHosted needs a callback");
+    return pickHitsHosted(std::move(snapshot), camera, options, commandBuffer, [done = std::move(done)](PickAnswer a) {
+        done(a.hits.empty() ? std::nullopt : std::optional<PickHit>(std::move(a.hits.front())));
+    });
+}
+
+std::uint64_t Engine::pickMemoryBytes() const noexcept
+{
+    std::uint64_t bytes = m_picker.memoryBytes();
+    for (std::size_t i = 0; i < m_renderers.size(); ++i)
+        bytes += m_renderers.at(i)->pickMemoryBytes();
+    return bytes;
 }
 
 void Engine::releaseGpuResources()

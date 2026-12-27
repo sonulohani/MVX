@@ -10,6 +10,7 @@ mvx_add_module(Rendering
         MeshRenderer.cpp
         MeshPicker.cpp
         PickCoordinates.cpp
+        PickSupport.cpp
         OitTargets.cpp
         ABufferTargets.cpp
         PeelTargets.cpp

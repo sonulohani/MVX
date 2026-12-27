@@ -58,6 +58,10 @@ const char* surfaceName(PickSurface s)
     case PickSurface::CsgBase: return "CSG base surface";
     case PickSurface::CsgCutFace: return "CSG cut face";
     case PickSurface::CsgPaintInterior: return "CSG paint interior";
+    case PickSurface::Volume: return "volume";
+    case PickSurface::VolumeSlice: return "volume slice";
+    case PickSurface::Annotation: return "annotation";
+    case PickSurface::Custom: return "custom";
     }
     return "?";
 }
